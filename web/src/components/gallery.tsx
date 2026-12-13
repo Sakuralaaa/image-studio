@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as RPointerEvent, type MouseEvent as RMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, Copy, Download, Star, RotateCcw, Trash2, X, Check, FolderOpen, Clock, ImagePlus } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Copy, Download, Star, RotateCcw, Trash2, X, Check, FolderOpen, Clock, ImagePlus, Palette } from 'lucide-react'
 import { api, type Img } from '../api'
 import { useStore } from '../store'
 import { apiTypeLabels, describeParams, fmtBytes, fmtDuration, fmtTime, ratioOf } from '../labels'
@@ -14,6 +14,7 @@ export function recipeText(img: Img) {
     r.sent_prompt && r.sent_prompt !== r.prompt ? `实际发送：${r.sent_prompt}` : '',
     r.channel_name ? `渠道：${r.channel_name}（${apiTypeLabels[r.api_type] || r.api_type}）` : '',
     `模型：${r.model}`,
+    r.style_name ? `风格：${r.style_name}${r.style_ref ? '（附源图）' : ''}` : '',
     params,
     `输出：${img.width}×${img.height} · ${img.format.toUpperCase()} · ${fmtBytes(img.bytes)}`,
     `耗时：${fmtDuration(r.duration_ms)}`,
@@ -21,7 +22,7 @@ export function recipeText(img: Img) {
 }
 
 export function useImageActions(onChange: (img: Img) => void, onRemove: (id: number) => void) {
-  const { toast, setComposer, go, channels, composer } = useStore()
+  const { toast, setComposer, go, channels, composer, styles, extractStyle } = useStore()
   return {
     // 把已生成的图加入输入框的参考图，可多选
     async asRef(imgs: Img[]) {
@@ -52,10 +53,13 @@ export function useImageActions(onChange: (img: Img) => void, onRemove: (id: num
     reuse(img: Img) {
       const r = img.recipe
       const exists = channels.some(c => c.id === r.channel_id)
-      setComposer({ text: r.prompt, chips: [], vars: {}, ...(exists ? { channelId: r.channel_id, model: r.model } : {}), params: { ...(r.params || {}) } })
+      const styleOk = !r.style_id || styles.some(s => s.id === r.style_id)
+      setComposer({ text: r.prompt, chips: [], vars: {}, ...(exists ? { channelId: r.channel_id, model: r.model } : {}), params: { ...(r.params || {}) }, styleId: styleOk && r.style_id ? r.style_id : null, styleRef: !!r.style_ref })
       go('generate')
-      toast(exists ? '配方已填入' : '配方已填入，原模型已不可用', exists ? 'ok' : 'info')
+      const miss = [!exists && '原模型已不可用', !styleOk && `风格「${r.style_name}」已删除`].filter(Boolean)
+      toast(miss.length ? `配方已填入，${miss.join('，')}` : '配方已填入', miss.length ? 'info' : 'ok')
     },
+    extractStyle(img: Img) { extractStyle({ imageId: img.id, preview: img.thumb }) },
     async remove(img: Img) {
       if (img.favorite && !confirm('这张图已收藏，确定删除吗？')) return
       await api(`/api/images/${img.id}`, { method: 'DELETE' })
@@ -236,6 +240,7 @@ export function Lightbox({ list, index, onIndex, onClose, actions, onChange, alb
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'TEXTAREA') return
+      if (document.querySelector('.modal-back')) return
       if (e.key === 'Escape') onClose()
       if (e.key === 'ArrowLeft' && index > 0) onIndex(index - 1)
       if (e.key === 'ArrowRight' && index < list.length - 1) onIndex(index + 1)
@@ -282,6 +287,7 @@ export function Lightbox({ list, index, onIndex, onClose, actions, onChange, alb
               <dt>接口</dt><dd>{apiTypeLabels[r.api_type] || '—'}{r.ref_count ? ` · 参考图 ${r.ref_count} 张` : ''}</dd></>}
               {!r.channel_name && r.ref_count > 0 && <><dt>参考图</dt><dd>{r.ref_count} 张</dd></>}
               <dt>模型</dt><dd>{r.model}</dd>
+              {r.style_name && <><dt>风格</dt><dd>{r.style_name}{r.style_ref ? ' · 附源图' : ''}</dd></>}
               {params.map(p => <KV key={p.k} k={p.k} v={p.v} />)}
               <dt>实际尺寸</dt><dd>{img.width}×{img.height} · {ratioOf(img.width, img.height)}</dd>
               <dt>文件</dt><dd>{img.format.toUpperCase()} · {fmtBytes(img.bytes)}</dd>
@@ -309,7 +315,8 @@ export function Lightbox({ list, index, onIndex, onClose, actions, onChange, alb
           <a className="btn btn-secondary" href={`/api/images/${img.id}/download`}><Download size={16} />下载原图</a>
           <button className="btn btn-secondary" onClick={() => actions.copy(img)}><Copy size={16} />复制配方</button>
           <button className="btn btn-secondary" onClick={() => { actions.reuse(img); onClose() }}><RotateCcw size={16} />再来一张</button>
-          <button className="btn btn-secondary is-danger" onClick={async () => { await actions.remove(img); if (list.length <= 1) onClose() }}><Trash2 size={16} />删除</button>
+          <button className="btn btn-secondary" onClick={() => { actions.extractStyle(img); onClose() }}><Palette size={16} />提取风格</button>
+          <button className="btn btn-secondary is-danger lb-wide" onClick={async () => { await actions.remove(img); if (list.length <= 1) onClose() }}><Trash2 size={16} />删除</button>
         </div>
       </aside>
     </div>, document.body)

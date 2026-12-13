@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ImagePlus, X } from 'lucide-react'
+import { ImagePlus, Palette, X } from 'lucide-react'
 import { uploadRef } from '../api'
 import type { RefImg } from '../store'
 import { useStore } from '../store'
@@ -49,13 +49,14 @@ export function useRefUpload(refs: RefImg[], onChange: (r: RefImg[]) => void, ma
   return { add, busy, pick: () => input.current?.click(), fileInput }
 }
 
-export function RefThumbs({ refs, busy, onChange }: { refs: RefImg[]; busy: number; onChange: (r: RefImg[]) => void }) {
+export function RefThumbs({ refs, busy, onChange, onExtract }: { refs: RefImg[]; busy: number; onChange: (r: RefImg[]) => void; onExtract?: (r: RefImg) => void }) {
   return (
     <>
       {refs.map(r => (
         <div className="ref" key={r.id}>
           <img src={r.url} alt="" />
           <button className="ref-x" onClick={() => onChange(refs.filter(x => x.id !== r.id))} aria-label="移除"><X size={12} /></button>
+          {onExtract && <button className="ref-st" onClick={() => onExtract(r)} aria-label="提取风格" title="提取风格"><Palette size={12} /></button>}
         </div>
       ))}
       {Array.from({ length: busy }).map((_, i) => <div className="ref is-busy" key={'b' + i}><Spinner /></div>)}

@@ -42,6 +42,12 @@ type JobIn struct {
 	Prompt    string  `json:"prompt"`
 	Params    Params  `json:"params"`
 	Refs      []int64 `json:"refs"`
+	StyleID   int64   `json:"style_id,omitempty"`
+	StyleRef  bool    `json:"style_ref,omitempty"` // 同时把风格源图作为参考图发送
+
+	styleBlock string // 风格描述 + 色卡，生成时追加到提示词后
+	styleName  string
+	styleFile  string
 }
 
 var genSem = make(chan struct{}, 6)
@@ -85,6 +91,20 @@ func createJob(u *User, in JobIn, kind, group string, slot int) (int64, error) {
 	if in.Refs == nil {
 		in.Refs = []int64{}
 	}
+	if in.StyleID > 0 {
+		block, name, file, err := styleForJob(u, in.StyleID)
+		if err != nil {
+			return 0, err
+		}
+		in.styleBlock, in.styleName = block, name
+		if in.StyleRef && file != "" && ch.Caps.Refs.Mode != "off" {
+			in.styleFile = file
+		} else {
+			in.StyleRef = false
+		}
+	} else {
+		in.StyleRef = false
+	}
 	// 参考图必须是自己上传的
 	if !u.IsAdmin() {
 		for _, rid := range in.Refs {
@@ -94,16 +114,22 @@ func createJob(u *User, in JobIn, kind, group string, slot int) (int64, error) {
 			}
 		}
 	}
-	if max := ch.Caps.Refs.Max; ch.Caps.Refs.Mode != "off" && max > 0 && len(in.Refs) > max {
-		in.Refs = in.Refs[:max]
+	if refMax := ch.Caps.Refs.Max; ch.Caps.Refs.Mode != "off" && refMax > 0 {
+		room := refMax
+		if in.StyleRef {
+			room-- // 风格源图占一个参考图位置
+		}
+		if len(in.Refs) > room {
+			in.Refs = in.Refs[:max(0, room)]
+		}
 	}
 	want := jobWant(ch, in.Params)
 	resv, err := reserveQuota(u, want, slot == 0)
 	if err != nil {
 		return 0, err
 	}
-	res, err := db.Exec(`INSERT INTO jobs(kind,group_id,slot,channel_id,channel_name,api_type,model,prompt,params,refs,status,created_at,user_id,quota_daily,quota_bonus,quota_day) VALUES(?,?,?,?,?,?,?,?,?,?, 'queued', ?,?,?,?,?)`,
-		kind, group, slot, ch.ID, ch.Name, ch.APIType, in.Model, in.Prompt, mustJSON(in.Params), mustJSON(in.Refs), now(), u.ID, resv.daily, resv.bonus, resv.day)
+	res, err := db.Exec(`INSERT INTO jobs(kind,group_id,slot,channel_id,channel_name,api_type,model,prompt,params,refs,status,created_at,user_id,quota_daily,quota_bonus,quota_day,style_id,style_name,style_ref) VALUES(?,?,?,?,?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?)`,
+		kind, group, slot, ch.ID, ch.Name, ch.APIType, in.Model, in.Prompt, mustJSON(in.Params), mustJSON(in.Refs), now(), u.ID, resv.daily, resv.bonus, resv.day, in.StyleID, in.styleName, b2i(in.StyleRef))
 	if err != nil {
 		return 0, err
 	}
@@ -158,6 +184,15 @@ func runJob(id int64, ch *Channel, in JobIn, want int) {
 	if err != nil {
 		fail(err.Error())
 		return
+	}
+	if in.styleFile != "" {
+		data, err := os.ReadFile(filepath.Join(dataDir, "styles", filepath.Base(in.styleFile)))
+		if err != nil {
+			fail("风格源图读取失败")
+			return
+		}
+		_, mime := sniffFormat(data)
+		refs = append(refs, refFile{Name: filepath.Base(in.styleFile), Mime: mime, Data: data})
 	}
 	plan := buildPlan(ch, in, len(refs) > 0)
 	_, _ = db.Exec(`UPDATE jobs SET sent_prompt=?, sent_body=?, endpoint=? WHERE id=?`, plan.Prompt, mustJSON(plan.Body), plan.Endpoint, id)
@@ -401,7 +436,7 @@ func buildPlan(ch *Channel, in JobIn, hasRefs bool) Plan {
 		calls = n
 	}
 
-	prompt := in.Prompt
+	prompt := composeStyled(in.Prompt, in.styleBlock)
 	if len(phrases) > 0 {
 		sep := "\n\n"
 		prompt = strings.TrimRight(prompt, " \n。.，,") + "。" + sep + strings.Join(phrases, "，") + "。"
@@ -754,17 +789,21 @@ type JobOut struct {
 	CreatedAt   int64           `json:"created_at"`
 	Images      []*ImageOut     `json:"images"`
 	UserID      int64           `json:"user_id"`
+	StyleID     int64           `json:"style_id"`
+	StyleName   string          `json:"style_name"`
+	StyleRef    bool            `json:"style_ref"`
 }
 
-const jobCols = `id,kind,group_id,slot,channel_id,channel_name,api_type,model,prompt,params,refs,sent_prompt,endpoint,status,error,tool_path,started_at,finished_at,duration_ms,created_at,user_id`
+const jobCols = `id,kind,group_id,slot,channel_id,channel_name,api_type,model,prompt,params,refs,sent_prompt,endpoint,status,error,tool_path,started_at,finished_at,duration_ms,created_at,user_id,style_id,style_name,style_ref`
 
 func scanJob(sc interface{ Scan(...any) error }) (*JobOut, error) {
 	var j JobOut
 	var params, refs string
-	var tp int
-	if err := sc.Scan(&j.ID, &j.Kind, &j.GroupID, &j.Slot, &j.ChannelID, &j.ChannelName, &j.APIType, &j.Model, &j.Prompt, &params, &refs, &j.SentPrompt, &j.Endpoint, &j.Status, &j.Error, &tp, &j.StartedAt, &j.FinishedAt, &j.DurationMS, &j.CreatedAt, &j.UserID); err != nil {
+	var tp, sr int
+	if err := sc.Scan(&j.ID, &j.Kind, &j.GroupID, &j.Slot, &j.ChannelID, &j.ChannelName, &j.APIType, &j.Model, &j.Prompt, &params, &refs, &j.SentPrompt, &j.Endpoint, &j.Status, &j.Error, &tp, &j.StartedAt, &j.FinishedAt, &j.DurationMS, &j.CreatedAt, &j.UserID, &j.StyleID, &j.StyleName, &sr); err != nil {
 		return nil, err
 	}
+	j.StyleRef = sr == 1
 	j.Params = json.RawMessage(params)
 	j.Refs = json.RawMessage(refs)
 	j.ToolPath = tp == 1
@@ -887,9 +926,11 @@ func handleJobDelete(w http.ResponseWriter, r *http.Request) {
 // ---------- 对比 ----------
 
 type compareIn struct {
-	Prompt string  `json:"prompt"`
-	Refs   []int64 `json:"refs"`
-	Combos []struct {
+	Prompt   string  `json:"prompt"`
+	Refs     []int64 `json:"refs"`
+	StyleID  int64   `json:"style_id"`
+	StyleRef bool    `json:"style_ref"`
+	Combos   []struct {
 		ChannelID int64  `json:"channel_id"`
 		Model     string `json:"model"`
 		Params    Params `json:"params"`
@@ -922,7 +963,7 @@ func handleCompareCreate(w http.ResponseWriter, r *http.Request) {
 	for i, c := range in.Combos {
 		p := c.Params
 		p.N = 1
-		if _, err := createJob(cur(r), JobIn{ChannelID: c.ChannelID, Model: c.Model, Prompt: in.Prompt, Params: p, Refs: in.Refs}, "compare", gid, i); err != nil {
+		if _, err := createJob(cur(r), JobIn{ChannelID: c.ChannelID, Model: c.Model, Prompt: in.Prompt, Params: p, Refs: in.Refs, StyleID: in.StyleID, StyleRef: in.StyleRef}, "compare", gid, i); err != nil {
 			httpErr(w, 400, fmt.Sprintf("组合 %d：%s", i+1, err.Error()))
 			return
 		}

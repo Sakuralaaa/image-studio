@@ -142,27 +142,12 @@ func handleRefUpload(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 400, "读取失败")
 		return
 	}
-	ext, mime := sniffFormat(data)
-	if ext == "" {
-		// HEIC / AVIF / BMP / TIFF 等：解码后转成上游通用的 PNG（有透明）或 JPEG
-		data, ext, mime, err = convertRef(data)
-		if err != nil {
-			httpErr(w, 400, "无法识别这张图片，支持 PNG、JPEG、WEBP、GIF、HEIC、AVIF、BMP、TIFF")
-			return
-		}
-	}
-	file := randName() + "." + ext
-	if err := os.WriteFile(filepath.Join(dataDir, "refs", file), data, 0o644); err != nil {
-		httpErr(w, 500, err.Error())
-		return
-	}
-	res, err := db.Exec(`INSERT INTO refs(file,mime,created_at,user_id) VALUES(?,?,?,?)`, file, mime, now(), cur(r).ID)
+	id, url, err := storeRef(cur(r).ID, data)
 	if err != nil {
-		httpErr(w, 500, err.Error())
+		httpErr(w, 400, err.Error())
 		return
 	}
-	id, _ := res.LastInsertId()
-	writeJSON(w, map[string]any{"id": id, "url": "/files/refs/" + file})
+	writeJSON(w, map[string]any{"id": id, "url": url})
 }
 
 // ---------- 图片列表 ----------
@@ -201,11 +186,14 @@ type Recipe struct {
 	Kind        string          `json:"kind"`
 	GroupID     string          `json:"group_id"`
 	RefCount    int             `json:"ref_count"`
+	StyleID     int64           `json:"style_id"`
+	StyleName   string          `json:"style_name"`
+	StyleRef    bool            `json:"style_ref"`
 }
 
 const imgSelect = `SELECT i.id,i.job_id,i.file,i.thumb,i.width,i.height,i.bytes,i.format,i.favorite,i.fav_at,i.album,i.tags,i.created_at,
  COALESCE(j.channel_id,0),COALESCE(j.channel_name,''),COALESCE(j.api_type,''),COALESCE(j.model,''),COALESCE(j.prompt,''),COALESCE(j.sent_prompt,''),COALESCE(j.params,'{}'),COALESCE(j.endpoint,''),COALESCE(j.duration_ms,0),COALESCE(j.tool_path,0),COALESCE(j.kind,''),COALESCE(j.group_id,''),COALESCE(j.refs,'[]'),
- i.user_id,COALESCE(NULLIF(u.nickname,''),u.username,'')
+ i.user_id,COALESCE(NULLIF(u.nickname,''),u.username,''),COALESCE(j.style_id,0),COALESCE(j.style_name,''),COALESCE(j.style_ref,0)
  FROM images i LEFT JOIN jobs j ON j.id=i.job_id LEFT JOIN users u ON u.id=i.user_id `
 
 func queryImages(where string, args ...any) ([]*ImageOut, error) {
@@ -218,10 +206,10 @@ func queryImages(where string, args ...any) ([]*ImageOut, error) {
 	keep := int64(retentionHours()) * 3600 * 1000
 	for rows.Next() {
 		var im ImageOut
-		var fav, tp int
+		var fav, tp, sr int
 		var tags, params, refs string
 		if err := rows.Scan(&im.ID, &im.JobID, &im.URL, &im.Thumb, &im.Width, &im.Height, &im.Bytes, &im.Format, &fav, &im.FavAt, &im.Album, &tags, &im.CreatedAt,
-			&im.Recipe.ChannelID, &im.Recipe.ChannelName, &im.Recipe.APIType, &im.Recipe.Model, &im.Recipe.Prompt, &im.Recipe.SentPrompt, &params, &im.Recipe.Endpoint, &im.Recipe.DurationMS, &tp, &im.Recipe.Kind, &im.Recipe.GroupID, &refs, &im.UserID, &im.Owner); err != nil {
+			&im.Recipe.ChannelID, &im.Recipe.ChannelName, &im.Recipe.APIType, &im.Recipe.Model, &im.Recipe.Prompt, &im.Recipe.SentPrompt, &params, &im.Recipe.Endpoint, &im.Recipe.DurationMS, &tp, &im.Recipe.Kind, &im.Recipe.GroupID, &refs, &im.UserID, &im.Owner, &im.Recipe.StyleID, &im.Recipe.StyleName, &sr); err != nil {
 			return nil, err
 		}
 		im.Favorite = fav == 1
@@ -229,6 +217,7 @@ func queryImages(where string, args ...any) ([]*ImageOut, error) {
 			im.ExpiresAt = im.CreatedAt + keep
 		}
 		im.Recipe.ToolPath = tp == 1
+		im.Recipe.StyleRef = sr == 1
 		im.Recipe.Params = json.RawMessage(params)
 		var rl []int64
 		_ = json.Unmarshal([]byte(refs), &rl)
@@ -464,25 +453,12 @@ func handleImageAsRef(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, 404, "原图已被清理")
 		return
 	}
-	ext, mime := sniffFormat(data)
-	if ext == "" {
-		if data, ext, mime, err = convertRef(data); err != nil {
-			httpErr(w, 400, "这张图片无法作为参考图")
-			return
-		}
-	}
-	file := randName() + "." + ext
-	if err := os.WriteFile(filepath.Join(dataDir, "refs", file), data, 0o644); err != nil {
-		httpErr(w, 500, err.Error())
-		return
-	}
-	res, err := db.Exec(`INSERT INTO refs(file,mime,created_at,user_id) VALUES(?,?,?,?)`, file, mime, now(), cur(r).ID)
+	id, url, err := storeRef(cur(r).ID, data)
 	if err != nil {
-		httpErr(w, 500, err.Error())
+		httpErr(w, 400, "这张图片无法作为参考图")
 		return
 	}
-	id, _ := res.LastInsertId()
-	writeJSON(w, map[string]any{"id": id, "url": "/files/refs/" + file})
+	writeJSON(w, map[string]any{"id": id, "url": url})
 }
 
 // POST /api/images/export {ids:[...]} → zip（原图 + recipes.json）

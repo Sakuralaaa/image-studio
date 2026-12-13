@@ -999,6 +999,11 @@ func retentionHours() int {
 	return v
 }
 
+func styleChannelID() int64 {
+	v, _ := strconv.ParseInt(getSetting("style_channel_id", "0"), 10, 64)
+	return v
+}
+
 func handleSystemGet(w http.ResponseWriter, r *http.Request) {
 	var total, fav int
 	var bytesAll, favBytes int64
@@ -1014,6 +1019,7 @@ func handleSystemGet(w http.ResponseWriter, r *http.Request) {
 		"default_concurrent": defaultConcurrent(),
 		"images":             total, "favorites": fav, "bytes": bytesAll, "fav_bytes": favBytes,
 		"users": users, "today_images": todayAll, "version": version,
+		"style_channel_id": styleChannelID(), "style_model": getSetting("style_model", ""),
 	})
 }
 
@@ -1024,6 +1030,8 @@ func handleSystemPut(w http.ResponseWriter, r *http.Request) {
 		DefaultQuota      *int    `json:"default_quota"`
 		DefaultConcurrent *int    `json:"default_concurrent"`
 		CleanNow          bool    `json:"clean_now"`
+		StyleChannelID    *int64  `json:"style_channel_id"`
+		StyleModel        *string `json:"style_model"`
 	}
 	if err := readJSON(r, &in); err != nil {
 		httpErr(w, 400, err.Error())
@@ -1044,6 +1052,12 @@ func handleSystemPut(w http.ResponseWriter, r *http.Request) {
 	}
 	if in.DefaultConcurrent != nil {
 		_ = setSetting("default_concurrent", strconv.Itoa(min(20, max(1, *in.DefaultConcurrent))))
+	}
+	if in.StyleChannelID != nil {
+		_ = setSetting("style_channel_id", strconv.FormatInt(max(0, *in.StyleChannelID), 10))
+	}
+	if in.StyleModel != nil {
+		_ = setSetting("style_model", strings.TrimSpace(*in.StyleModel))
 	}
 	removed := 0
 	if in.CleanNow {

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type Channel, type MeInfo, type Me, type Quota, type Params } from './api'
+import { api, type Channel, type MeInfo, type Me, type Quota, type Params, type Style, type StyleDraft } from './api'
 import { fillVars } from './data/snippets'
 
 export type Route = 'generate' | 'compare' | 'assets' | 'settings'
@@ -13,9 +13,17 @@ export interface RefImg { id: number; url: string; src?: number }
 export interface Composer {
   text: string; chips: string[]; vars: Record<string, string>; refs: RefImg[]
   channelId: number | null; model: string; params: Params
+  styleId: number | null; styleRef: boolean
 }
 
-const emptyComposer: Composer = { text: '', chips: [], vars: {}, refs: [], channelId: null, model: '', params: { n: 1 } }
+const emptyComposer: Composer = { text: '', chips: [], vars: {}, refs: [], channelId: null, model: '', params: { n: 1 }, styleId: null, styleRef: false }
+
+/** 风格编辑弹窗：提取（new）或编辑已有（edit） */
+export interface StyleEditor {
+  mode: 'new' | 'edit'; preview?: string; loading?: boolean; error?: string
+  draft?: StyleDraft; style?: Style; target?: 'generate' | 'compare'
+}
+export type StyleSource = { file: File } | { imageId: number; preview?: string } | { refId: number; preview?: string }
 
 export type ThemePref = 'system' | 'light' | 'dark'
 interface Toast { id: number; text: string; kind: 'ok' | 'err' | 'info' }
@@ -33,8 +41,13 @@ interface Store {
   galleryTick: number; bumpGallery: () => void
   market: MarketOpen | null; openMarket: (m?: MarketOpen) => void; closeMarket: () => void
   genView: 'hero' | 'gallery'; setGenView: (v: 'hero' | 'gallery') => void
+  styles: Style[]; stylesLoaded: boolean; reloadStyles: () => Promise<void>
+  styleEditor: StyleEditor | null; setStyleEditor: (e: StyleEditor | null) => void
+  extractStyle: (src: StyleSource, target?: 'generate' | 'compare') => void
+  applyStyle: Hook<(id: number | null) => void>
 }
-export interface MarketOpen { tab?: 'market' | 'favs' | 'mine' | 'snip'; target?: 'generate' | 'compare' }
+type Hook<T> = { current: T | null }
+export interface MarketOpen { tab?: 'market' | 'favs' | 'mine' | 'snip' | 'style'; target?: 'generate' | 'compare' }
 
 const Ctx = createContext<Store>(null as any)
 export const useStore = () => useContext(Ctx)
@@ -70,6 +83,26 @@ export function StoreProvider({ children, info }: { children: ReactNode; info: M
   const openMarket = useCallback((m: MarketOpen = {}) => setMarket(m), [])
   const closeMarket = useCallback(() => setMarket(null), [])
   const tid = useRef(1)
+  const [styles, setStyles] = useState<Style[]>([])
+  const [stylesLoaded, setStylesLoaded] = useState(false)
+  const [styleEditor, setStyleEditor] = useState<StyleEditor | null>(null)
+  const applyStyle = useRef<((id: number | null) => void) | null>(null)
+  const reloadStyles = useCallback(async () => {
+    const l = await api<Style[]>('/api/styles')
+    setStyles(l); setStylesLoaded(true)
+  }, [])
+  useEffect(() => { reloadStyles().catch(() => setStylesLoaded(true)) }, [reloadStyles])
+  const extractStyle = useCallback((src: StyleSource, target?: 'generate' | 'compare') => {
+    const preview = 'file' in src ? URL.createObjectURL(src.file) : src.preview
+    setStyleEditor({ mode: 'new', loading: true, preview, target })
+    let req: Promise<StyleDraft>
+    if ('file' in src) {
+      const fd = new FormData(); fd.append('file', src.file)
+      req = api<StyleDraft>('/api/styles/extract', { raw: fd })
+    } else req = api<StyleDraft>('/api/styles/extract', { body: 'imageId' in src ? { image_id: src.imageId } : { ref_id: src.refId } })
+    req.then(draft => setStyleEditor(e => (e && e.loading && e.preview === preview ? { ...e, loading: false, draft } : e)))
+      .catch(err => setStyleEditor(e => (e && e.preview === preview ? { ...e, loading: false, error: err.message } : e)))
+  }, [])
 
   useEffect(() => {
     const onPop = () => setRoute(routeFromPath(location.pathname))
@@ -105,6 +138,11 @@ export function StoreProvider({ children, info }: { children: ReactNode; info: M
     }
   }, [channels, channelsLoaded])
 
+  // 选中的风格被删除时清掉
+  useEffect(() => {
+    if (stylesLoaded && composer.styleId && !styles.some(s => s.id === composer.styleId)) setComposerState(c => ({ ...c, styleId: null }))
+  }, [styles, stylesLoaded])
+
   const setComposer = useCallback((p: Partial<Composer> | ((c: Composer) => Partial<Composer>)) => {
     setComposerState(c => ({ ...c, ...(typeof p === 'function' ? p(c) : p) }))
   }, [])
@@ -137,7 +175,7 @@ export function StoreProvider({ children, info }: { children: ReactNode; info: M
   const bumpGallery = useCallback(() => setTick(x => x + 1), [])
 
   const me = meInfo.user!
-  const value: Store = { me, isAdmin: me.role === 'admin', quota: meInfo.quota || null, retentionHours: meInfo.retention_hours || 0, reloadMe, route, go, channels, reloadChannels, channelsLoaded, composer, setComposer, addChip, finalPrompt, toast, toasts, theme, setTheme, galleryTick, bumpGallery, market, openMarket, closeMarket, genView, setGenView }
+  const value: Store = { me, isAdmin: me.role === 'admin', quota: meInfo.quota || null, retentionHours: meInfo.retention_hours || 0, reloadMe, route, go, channels, reloadChannels, channelsLoaded, composer, setComposer, addChip, finalPrompt, toast, toasts, theme, setTheme, galleryTick, bumpGallery, market, openMarket, closeMarket, genView, setGenView, styles, stylesLoaded, reloadStyles, styleEditor, setStyleEditor, extractStyle, applyStyle }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

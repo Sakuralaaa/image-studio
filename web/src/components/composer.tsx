@@ -6,9 +6,10 @@ import { extractVars } from '../data/snippets'
 import { Pop, Spinner } from './ui'
 import { ParamControls, normalizeParams, paramSummary } from './params'
 import { RefThumbs, useRefUpload } from './refs'
+import { StylePill } from './styles'
 
 export function Composer({ onJob }: { onJob: (j: Job) => void }) {
-  const { channels, composer, setComposer, finalPrompt, toast, openMarket, go, isAdmin, quota, reloadMe } = useStore()
+  const { channels, composer, setComposer, finalPrompt, toast, openMarket, go, isAdmin, quota, reloadMe, extractStyle, styles } = useStore()
   const channel = channels.find(c => c.id === composer.channelId)
   const [submitting, setSubmitting] = useState(false)
   const [pop, setPop] = useState<'' | 'model' | 'params'>('')
@@ -17,7 +18,11 @@ export function Composer({ onJob }: { onJob: (j: Job) => void }) {
   const paramRef = useRef<HTMLButtonElement>(null)
   const ta = useRef<HTMLTextAreaElement>(null)
   const dock = useRef<HTMLDivElement>(null)
-  const refMax = channel ? (channel.caps.refs?.mode === 'off' ? 0 : channel.caps.refs?.max || 0) : 0
+  const chRefMax = channel ? (channel.caps.refs?.mode === 'off' ? 0 : channel.caps.refs?.max || 0) : 0
+  const style = styles.find(s => s.id === composer.styleId)
+  // 附风格源图时它占一个参考图位置
+  const styleRefOn = !!(style?.source && composer.styleRef && chRefMax > 0)
+  const refMax = Math.max(0, chRefMax - (styleRefOn ? 1 : 0))
   const up = useRefUpload(composer.refs, refs => setComposer({ refs }), refMax)
   const vars = useMemo(() => extractVars(composer.text), [composer.text])
 
@@ -53,7 +58,7 @@ export function Composer({ onJob }: { onJob: (j: Job) => void }) {
     if (!finalPrompt.trim()) { toast('先写点提示词', 'info'); ta.current?.focus(); return }
     setSubmitting(true)
     try {
-      const job = await api<Job>('/api/jobs', { body: { channel_id: channel.id, model: composer.model, prompt: finalPrompt, params: composer.params, refs: composer.refs.slice(0, refMax).map(r => r.id) } })
+      const job = await api<Job>('/api/jobs', { body: { channel_id: channel.id, model: composer.model, prompt: finalPrompt, params: composer.params, refs: composer.refs.slice(0, refMax).map(r => r.id), style_id: style?.id || 0, style_ref: styleRefOn } })
       onJob(job)
       setPop('')
       reloadMe()
@@ -75,7 +80,7 @@ export function Composer({ onJob }: { onJob: (j: Job) => void }) {
         onDragLeave={() => setOver(false)}
         onDrop={e => { e.preventDefault(); setOver(false); up.add(Array.from(e.dataTransfer.files)) }}>
         {(composer.refs.length > 0 || up.busy > 0) && (
-          <div className="cbar-refs"><RefThumbs refs={composer.refs} busy={up.busy} onChange={refs => setComposer({ refs })} /></div>
+          <div className="cbar-refs"><RefThumbs refs={composer.refs} busy={up.busy} onChange={refs => setComposer({ refs })} onExtract={r => extractStyle({ refId: r.id, preview: r.url })} /></div>
         )}
         {composer.chips.length > 0 && (
           <div className="cbar-chips">
@@ -106,7 +111,8 @@ export function Composer({ onJob }: { onJob: (j: Job) => void }) {
             <Sparkles size={14} /><span className="pill-text" title={composer.model}>{composer.model || '选择模型'}</span><ChevronDown size={14} />
           </button>
           <button className="pill" onClick={() => openMarket({ tab: 'market' })}><BookOpen size={14} /><span className="pill-text hide-xs">提示词</span></button>
-          <button ref={paramRef} className={`pill ${pop === 'params' ? 'is-open' : ''}`} onClick={() => setPop(p => (p === 'params' ? '' : 'params'))}>
+          <StylePill value={style?.id ?? null} styleRef={composer.styleRef} refSupported={chRefMax > 0} onChange={(id, ref) => setComposer({ styleId: id, styleRef: ref })} />
+          <button ref={paramRef} className={`pill pill-params ${pop === 'params' ? 'is-open' : ''}`} onClick={() => setPop(p => (p === 'params' ? '' : 'params'))}>
             <SlidersHorizontal size={14} /><span className="pill-text">{paramSummary(channel, composer.params)}</span>
           </button>
           <span className="grow" />

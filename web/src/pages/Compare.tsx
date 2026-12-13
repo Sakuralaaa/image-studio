@@ -5,11 +5,12 @@ import { useStore, type RefImg } from '../store'
 import { Empty, Select, Spinner, useInterval, useNow } from '../components/ui'
 import { ParamControls, normalizeParams } from '../components/params'
 import { RefDrop } from '../components/refs'
+import { StylePill } from '../components/styles'
 import { Lightbox, useImageActions } from '../components/gallery'
 import { describeParams, fmtBytes, fmtDuration, fmtTime, ratioOf } from '../labels'
 
 interface Combo { key: number; channelId: number; model: string; params: Params }
-interface Saved { prompt: string; combos: Combo[]; refs: RefImg[]; group: string }
+interface Saved { prompt: string; combos: Combo[]; refs: RefImg[]; group: string; styleId?: number | null; styleRef?: boolean }
 
 function load(): Saved | null {
   try { const r = localStorage.getItem('studio.compare'); return r ? JSON.parse(r) : null } catch { return null }
@@ -27,18 +28,23 @@ export function PageHead({ title, sub, children }: { title: string; sub?: string
 }
 
 export default function Compare() {
-  const { channels, toast, go, bumpGallery, isAdmin, reloadMe } = useStore()
+  const { channels, toast, go, bumpGallery, isAdmin, reloadMe, styles, applyStyle } = useStore()
   const saved = load()
   const [prompt, setPrompt] = useState(saved?.prompt || '')
   const [combos, setCombos] = useState<Combo[]>(saved?.combos || [])
   const [refs, setRefs] = useState<RefImg[]>(saved?.refs || [])
   const [group, setGroup] = useState(saved?.group || '')
+  const [styleId, setStyleId] = useState<number | null>(saved?.styleId ?? null)
+  const [styleRef, setStyleRef] = useState(!!saved?.styleRef)
+  const style = styles.find(s => s.id === styleId)
+  // 风格库里点「套用」时，如果是从对比页打开的，套到这里
+  useEffect(() => { applyStyle.current = id => setStyleId(id); return () => { applyStyle.current = null } }, [])
   const [jobs, setJobs] = useState<Job[]>([])
   const [history, setHistory] = useState<{ group_id: string; prompt: string; count: number; created_at: number }[]>([])
   const [busy, setBusy] = useState(false)
   const [lb, setLb] = useState<number | null>(null)
 
-  useEffect(() => { localStorage.setItem('studio.compare', JSON.stringify({ prompt, combos, refs, group })) }, [prompt, combos, refs, group])
+  useEffect(() => { localStorage.setItem('studio.compare', JSON.stringify({ prompt, combos, refs, group, styleId, styleRef })) }, [prompt, combos, refs, group, styleId, styleRef])
 
   useEffect(() => {
     if (!channels.length) return
@@ -64,14 +70,16 @@ export default function Compare() {
   const active = jobs.some(j => j.status === 'running' || j.status === 'queued')
   useInterval(() => { loadGroup(group).catch(() => {}) }, active ? 1500 : null)
 
-  const refMax = Math.min(4, ...combos.map(c => { const ch = channels.find(x => x.id === c.channelId); return ch && ch.caps.refs?.mode !== 'off' ? ch.caps.refs?.max || 0 : 0 }))
+  const chRefMax = Math.min(4, ...combos.map(c => { const ch = channels.find(x => x.id === c.channelId); return ch && ch.caps.refs?.mode !== 'off' ? ch.caps.refs?.max || 0 : 0 }))
+  const styleRefOn = !!(style?.source && styleRef && chRefMax > 0)
+  const refMax = Math.max(0, chRefMax - (styleRefOn ? 1 : 0))
 
   const start = async () => {
     if (!prompt.trim()) { toast('先写点提示词', 'info'); return }
     if (!combos.length) { toast('至少添加一个组合', 'info'); return }
     setBusy(true)
     try {
-      const res = await api<{ group_id: string }>('/api/compare', { body: { prompt, refs: refs.slice(0, Math.max(0, refMax)).map(r => r.id), combos: combos.map(c => ({ channel_id: c.channelId, model: c.model, params: c.params })) } })
+      const res = await api<{ group_id: string }>('/api/compare', { body: { prompt, refs: refs.slice(0, Math.max(0, refMax)).map(r => r.id), style_id: style?.id || 0, style_ref: styleRefOn, combos: combos.map(c => ({ channel_id: c.channelId, model: c.model, params: c.params })) } })
       setGroup(res.group_id)
     } catch (e: any) { toast(e.message, 'err') }
     finally { setBusy(false); reloadMe() }
@@ -104,6 +112,9 @@ export default function Compare() {
 
       <section className="card cmp-prompt">
         <textarea className="cmp-input" value={prompt} onChange={e => setPrompt(e.target.value)} placeholder="同一段提示词，交给不同组合" rows={3} />
+        <div className="cmp-tools">
+          <StylePill target="compare" value={style?.id ?? null} styleRef={styleRef} refSupported={chRefMax > 0} onChange={(id, r) => { setStyleId(id); setStyleRef(r) }} />
+        </div>
         {refMax > 0 && <div className="cmp-refs"><RefDrop refs={refs} onChange={setRefs} max={refMax} /></div>}
       </section>
 

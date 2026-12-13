@@ -59,7 +59,7 @@ export default function Generate() {
   }
   const retry = async (j: Job) => {
     try {
-      const job = await api<Job>('/api/jobs', { body: { channel_id: j.channel_id, model: j.model, prompt: j.prompt, params: j.params, refs: j.refs } })
+      const job = await api<Job>('/api/jobs', { body: { channel_id: j.channel_id, model: j.model, prompt: j.prompt, params: j.params, refs: j.refs, style_id: j.style_id || 0, style_ref: !!j.style_ref } })
       api(`/api/jobs/${j.id}`, { method: 'DELETE' }).catch(() => {})
       setJobs(js => [job, ...js.filter(x => x.id !== j.id)])
       prevActive.current.add(job.id)

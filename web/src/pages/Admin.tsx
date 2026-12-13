@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Plus, Pencil, Trash2, Copy, Check, LogOut, Sun, Moon, Monitor, Ban, Gift, RotateCcw, Search } from 'lucide-react'
 import { api, type Invite, type UserRow } from '../api'
 import { useStore, type ThemePref } from '../store'
-import { Empty, Modal, Segmented, Spinner, copyText } from '../components/ui'
+import { Empty, Modal, Segmented, Select, Spinner, copyText } from '../components/ui'
 import { fmtBytes, fmtTime } from '../labels'
 
 const quotaText = (q: number) => (q === 0 ? '不限' : String(q))
@@ -240,17 +240,18 @@ export function Invites() {
 }
 
 // ---------- 系统 ----------
-interface Sys { retention_hours: number; register_mode: string; default_quota: number; default_concurrent: number; images: number; favorites: number; bytes: number; fav_bytes: number; users: number; today_images: number; version: string }
+interface Sys { style_channel_id: number; style_model: string; retention_hours: number; register_mode: string; default_quota: number; default_concurrent: number; images: number; favorites: number; bytes: number; fav_bytes: number; users: number; today_images: number; version: string }
 
 export function System() {
-  const { toast, reloadMe } = useStore()
+  const { toast, reloadMe, channels } = useStore()
   const [s, setS] = useState<Sys | null>(null)
-  const [f, setF] = useState({ hours: '0', quota: '20', conc: '2', mode: 'closed' })
-  const load = () => api<Sys>('/api/settings').then(x => { setS(x); setF({ hours: String(x.retention_hours), quota: String(x.default_quota), conc: String(x.default_concurrent), mode: x.register_mode }) })
+  const [f, setF] = useState({ hours: '0', quota: '20', conc: '2', mode: 'closed', sch: '0', smodel: '' })
+  const load = () => api<Sys>('/api/settings').then(x => { setS(x); setF({ hours: String(x.retention_hours), quota: String(x.default_quota), conc: String(x.default_concurrent), mode: x.register_mode, sch: String(x.style_channel_id || 0), smodel: x.style_model || '' }) })
+  const sch = channels.find(c => c.id === Number(f.sch))
   useEffect(() => { load().catch(() => {}) }, [])
   const save = async (clean = false) => {
     try {
-      const res = await api<{ removed: number }>('/api/settings', { method: 'PUT', body: { retention_hours: Math.max(0, Number(f.hours) || 0), register_mode: f.mode, default_quota: Math.max(0, Number(f.quota) || 0), default_concurrent: Math.max(1, Number(f.conc) || 1), clean_now: clean } })
+      const res = await api<{ removed: number }>('/api/settings', { method: 'PUT', body: { retention_hours: Math.max(0, Number(f.hours) || 0), register_mode: f.mode, default_quota: Math.max(0, Number(f.quota) || 0), default_concurrent: Math.max(1, Number(f.conc) || 1), style_channel_id: sch ? sch.id : 0, style_model: sch ? f.smodel : '', clean_now: clean } })
       toast(clean ? `已清理 ${res.removed} 张` : '已保存')
       load(); reloadMe()
     } catch (e: any) { toast(e.message, 'err') }
@@ -285,6 +286,17 @@ export function System() {
             {Number(f.quota) <= 0 && <span className="muted">不限</span>}</div>
           <div className="g-row"><span className="g-k">默认同时任务</span>
             <div className="num-input"><input className="input" type="number" min={1} value={f.conc} onChange={e => setF({ ...f, conc: e.target.value })} /><span>个</span></div></div>
+        </div>
+      </section>
+      <section className="card gcard">
+        <h3>风格分析</h3>
+        <div className="g-col">
+          <div className="g-row"><span className="g-k">渠道</span>
+            <Select className="g-sel" value={sch ? f.sch : '0'} onChange={v => { const c = channels.find(x => x.id === Number(v)); setF({ ...f, sch: v, smodel: c && !c.models.includes(f.smodel) ? c.models[0] || '' : f.smodel }) }}
+              options={[{ value: '0', label: '不使用' }, ...channels.map(c => ({ value: String(c.id), label: c.name }))]} /></div>
+          {sch && <div className="g-row"><span className="g-k">模型</span>
+            <Select className="g-sel" value={f.smodel} placeholder="选择模型" onChange={v => setF({ ...f, smodel: v })} options={sch.models.map(m => ({ value: m, label: m }))} /></div>}
+          <p className="g-note">「提取风格」时把图片和实测色卡发给这个模型（走对话接口 /v1/chat/completions，需支持看图，如 gpt-5-mini），由它写风格描述、给颜色命名。不设置也能提取色卡。</p>
         </div>
       </section>
       <div className="g-row g-foot">

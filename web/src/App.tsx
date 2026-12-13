@@ -8,6 +8,7 @@ import Assets from './pages/Assets'
 import Settings from './pages/Settings'
 import { Spinner } from './components/ui'
 import { PromptMarket } from './components/market'
+import { StyleEditorHost } from './components/styles'
 
 const nav: { r: Route; label: string }[] = [
   { r: 'generate', label: '生成' },
@@ -65,6 +66,7 @@ function Shell() {
       </header>
       <main className="main"><Page key={route} /></main>
       <PromptMarket />
+      <StyleEditorHost />
       <div className="toasts">{toasts.map(t => <div key={t.id} className={`toast is-${t.kind}`}>{t.text}</div>)}</div>
     </div>
   )

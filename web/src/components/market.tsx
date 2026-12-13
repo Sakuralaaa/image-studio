@@ -11,6 +11,7 @@ import { Empty, Modal, Segmented, Select, Spinner, TagInput } from './ui'
 import { useSentinel } from './useImages'
 import { UserScope } from '../pages/Assets'
 import { fmtTime } from '../labels'
+import { StyleTab } from './styles'
 
 type Lang = 'zh-CN' | 'en'
 const sourceShort: Record<string, string> = { 'banana-prompt-quicker': 'banana-prompt-quicker', 'awesome-gpt-image-2-prompts': 'awesome-gpt-image-2-prompts' }
@@ -46,7 +47,7 @@ export function PromptMarket() {
   useEffect(() => {
     if (!market) return
     document.body.classList.add('no-scroll')
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('.modal-back') && closeMarket()
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !document.querySelector('.modal-back') && !document.querySelector('.panel-pop') && closeMarket()
     window.addEventListener('keydown', esc)
     return () => { document.body.classList.remove('no-scroll'); window.removeEventListener('keydown', esc) }
   }, [!!market])
@@ -59,13 +60,14 @@ export function PromptMarket() {
         <header className="mk-head">
           <h2>提示词</h2>
           <Segmented block={false} value={tab} onChange={v => setTab(v as any)}
-            options={[{ value: 'market', label: '市场' }, { value: 'favs', label: '收藏' }, { value: 'mine', label: '我的' }, { value: 'snip', label: '片段' }]} />
+            options={[{ value: 'market', label: '市场' }, { value: 'favs', label: '收藏' }, { value: 'mine', label: '我的' }, { value: 'snip', label: '片段' }, { value: 'style', label: '风格' }]} />
           <span className="grow" />
           <button className="icon-btn" onClick={closeMarket} aria-label="关闭"><X size={20} /></button>
         </header>
         {(tab === 'market' || tab === 'favs') && <MarketTab favsOnly={tab === 'favs'} />}
         {tab === 'mine' && <MineTab />}
         {tab === 'snip' && <SnipTab />}
+        {tab === 'style' && <StyleTab />}
       </div>
     </div>, document.body)
 }

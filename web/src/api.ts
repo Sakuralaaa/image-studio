@@ -18,6 +18,7 @@ export interface Recipe {
   channel_id: number; channel_name: string; api_type: string; model: string
   prompt: string; sent_prompt: string; params: Params; endpoint: string
   duration_ms: number; tool_path: boolean; kind: string; group_id: string; ref_count: number
+  style_id?: number; style_name?: string; style_ref?: boolean
 }
 export interface Img {
   id: number; job_id: number; url: string; thumb: string; width: number; height: number
@@ -31,11 +32,23 @@ export interface Job {
   refs: number[]; sent_prompt: string; endpoint: string
   status: 'queued' | 'running' | 'done' | 'failed'; error: string; tool_path: boolean
   started_at: number; finished_at: number; duration_ms: number; created_at: number; images: Img[]
+  style_id?: number; style_name?: string; style_ref?: boolean
 }
 export interface PromptItem {
   id: number; title: string; content: string; is_template: boolean; tags: string[]
   pinned: boolean; use_count: number; created_at: number; updated_at: number
   user_id?: number; owner?: string
+}
+export interface PaletteColor { hex: string; role: string; name: string; share?: number }
+export const paletteRoles = ['主色', '辅助色', '暗部', '高光', '肤色', '环境反射', '点缀']
+export interface Style {
+  id: number; name: string; category: string; subcategory: string; style_prompt: string; palette: PaletteColor[]
+  source?: string; thumb?: string; use_count: number; pinned: boolean; created_at: number; updated_at: number
+}
+export interface StyleDraft {
+  ref_id: number; source_url: string; measured: PaletteColor[]; palette: PaletteColor[]
+  name: string; category: string; subcategory: string; style_prompt: string
+  analyzed: boolean; configured: boolean; analysis_error?: string
 }
 export interface Facet { name: string; count: number }
 export interface Quota { limit: number; used: number; bonus: number; remaining: number; unlimited: boolean }

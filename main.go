@@ -21,7 +21,7 @@ import (
 var webFS embed.FS
 
 var (
-	version   = "0.4.4"
+	version   = "0.5.0"
 	dataDir   string
 	adminPass string
 	secret    []byte
@@ -31,7 +31,7 @@ func main() {
 	dataDir = env("DATA_DIR", "/data")
 	adminPass = os.Getenv("ADMIN_PASSWORD")
 	addr := env("LISTEN", ":"+env("PORT", "8080"))
-	for _, d := range []string{"", "images", "thumbs", "refs"} {
+	for _, d := range []string{"", "images", "thumbs", "refs", "styles"} {
 		if err := os.MkdirAll(filepath.Join(dataDir, d), 0o755); err != nil {
 			log.Fatal(err)
 		}
@@ -43,6 +43,9 @@ func main() {
 		log.Fatal(err)
 	}
 	if err := migrateUsers(); err != nil {
+		log.Fatal(err)
+	}
+	if err := migrateStyles(); err != nil {
 		log.Fatal(err)
 	}
 	s := getSetting("session_secret", "")
@@ -123,6 +126,16 @@ func routes(m *http.ServeMux) {
 	a("GET /api/images/{id}/download", handleImageDownload)
 	a("POST /api/images/{id}/ref", handleImageAsRef)
 	a("GET /api/facets", handleFacets)
+
+	a("GET /api/styles", handleStyleList)
+	a("POST /api/styles", handleStyleCreate)
+	a("PUT /api/styles/{id}", handleStyleUpdate)
+	a("PATCH /api/styles/{id}", handleStylePatch)
+	a("DELETE /api/styles/{id}", handleStyleDelete)
+	a("POST /api/styles/extract", handleStyleExtract)
+	a("GET /api/styles/export", handleStyleExport)
+	a("POST /api/styles/import", handleStyleImport)
+	a("GET /files/styles/{name}", serveOwned("styles"))
 
 	a("GET /api/prompts", handlePromptList)
 	a("POST /api/prompts", handlePromptSave)
@@ -216,6 +229,8 @@ func serveOwned(sub string) http.HandlerFunc {
 				_ = db.QueryRow(`SELECT user_id FROM images WHERE thumb=?`, name).Scan(&owner)
 			case "refs":
 				_ = db.QueryRow(`SELECT user_id FROM refs WHERE file=?`, name).Scan(&owner)
+			case "styles":
+				_ = db.QueryRow(`SELECT user_id FROM styles WHERE source=? OR thumb=?`, name, name).Scan(&owner)
 			}
 			if owner != u.ID {
 				http.NotFound(w, r)
