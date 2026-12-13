@@ -21,25 +21,43 @@ export function localize(p: MarketPrompt, lang: Lang) {
   return l ? { ...p, title: l.title, prompt: l.prompt, category: l.category, sub_category: l.sub_category } : p
 }
 
-/** 套用市场条目：填入提示词；编辑类条目同时载入参考图 */
+/** 套用市场条目：输入框有内容时先问替换还是追加，套用后可撤销；编辑类条目同时载入参考图 */
 export function useApplyMarket() {
-  const { setComposer, toast, closeMarket, go } = useStore()
-  return async (p: MarketPrompt, lang: Lang = 'zh-CN') => {
+  const { applyPrompt } = useStore()
+  return (p: MarketPrompt, lang: Lang = 'zh-CN') => {
     const lp = localize(p, lang)
-    setComposer({ text: lp.prompt, chips: [], vars: {}, ...(p.mode === 'edit' ? {} : { refs: [] }) })
-    closeMarket()
-    go('generate')
-    if (p.mode === 'edit') {
+    const loadRefs = async () => {
       const urls = Array.from(new Set((p.ref_urls && p.ref_urls.length ? p.ref_urls : [p.preview]).filter(Boolean))).slice(0, 4)
-      toast('正在载入参考图', 'info')
       const refs: { id: number; url: string }[] = []
       for (const u of urls) {
         try { refs.push(await api('/api/refs/url', { body: { url: u } })) } catch {}
       }
-      setComposer({ refs })
-      toast(refs.length ? `已套用，载入 ${refs.length} 张参考图` : '已套用，参考图载入失败', refs.length ? 'ok' : 'err')
-    } else toast('已套用提示词')
+      return refs
+    }
+    applyPrompt({ text: lp.prompt, label: `「${lp.title}」`, refs: p.mode === 'edit' ? loadRefs : undefined })
   }
+}
+
+/** 存为我的提示词（输入框和「我的」共用） */
+export function PromptEditModal({ edit, setEdit, onSaved }: { edit: Partial<PromptItem> | null; setEdit: (e: Partial<PromptItem> | null) => void; onSaved?: () => void }) {
+  const { toast } = useStore()
+  const save = async () => {
+    if (!edit?.content?.trim()) { toast('内容不能为空', 'info'); return }
+    try {
+      await api(edit.id ? `/api/prompts/${edit.id}` : '/api/prompts', { method: edit.id ? 'PUT' : 'POST', body: { ...edit, tags: edit.tags || [], is_template: /\{[^{}\s]{1,16}\}/.test(edit.content || '') } })
+      setEdit(null); onSaved?.(); toast(edit.id ? '已保存' : '已存入我的提示词')
+    } catch (e: any) { toast(e.message, 'err') }
+  }
+  return (
+    <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.id ? '编辑提示词' : '存为我的提示词'}
+      footer={<><button className="btn btn-secondary" onClick={() => setEdit(null)}>取消</button><button className="btn btn-primary" onClick={save}>保存</button></>}>
+      {edit && <>
+        <label className="field"><span className="field-label">标题</span><input className="input" value={edit.title || ''} onChange={e => setEdit({ ...edit, title: e.target.value })} placeholder="留空则取内容开头" /></label>
+        <label className="field"><span className="field-label">内容</span><textarea className="input" rows={6} value={edit.content || ''} onChange={e => setEdit({ ...edit, content: e.target.value })} placeholder="可用 {角色}、{场景} 这样的变量" /></label>
+        <label className="field"><span className="field-label">标签</span><TagInput value={edit.tags || []} onChange={tags => setEdit({ ...edit, tags })} /></label>
+      </>}
+    </Modal>
+  )
 }
 
 export function PromptMarket() {
@@ -194,7 +212,7 @@ function Highlight({ text }: { text: string }) {
 }
 
 function MineTab() {
-  const { setComposer, toast, closeMarket, go, composer, isAdmin, me } = useStore()
+  const { toast, composer, isAdmin, me, applyPrompt } = useStore()
   const [scope, setScope] = useState('me')
   const [list, setList] = useState<PromptItem[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -210,20 +228,11 @@ function MineTab() {
   const shown = list.filter(p => (!tag || p.tags.includes(tag)) && (!kw || p.title.includes(kw) || p.content.includes(kw) || p.tags.some(t => t.includes(kw))))
   const tpls = builtinTemplates.filter(t => !kw || t.name.includes(kw) || t.content.includes(kw))
 
-  const use = (content: string, id?: number, own = true) => {
-    setComposer({ text: content, chips: [], vars: {} })
-    if (id && own) api(`/api/prompts/${id}/use`, { method: 'POST' }).catch(() => {})
-    closeMarket(); go('generate'); toast('已套用提示词')
+  const use = (content: string, title: string, id?: number, own = true) => {
+    applyPrompt({ text: content, label: title ? `「${title}」` : '提示词', after: id && own ? () => { api(`/api/prompts/${id}/use`, { method: 'POST' }).catch(() => {}) } : undefined })
   }
   const pin = async (p: PromptItem) => { await api(`/api/prompts/${p.id}`, { method: 'PUT', body: { ...p, pinned: !p.pinned } }); reload() }
   const del = async (p: PromptItem) => { if (!confirm(`删除「${p.title}」？`)) return; await api(`/api/prompts/${p.id}`, { method: 'DELETE' }); reload(); toast('已删除') }
-  const save = async () => {
-    if (!edit?.content?.trim()) { toast('内容不能为空', 'info'); return }
-    try {
-      await api(edit.id ? `/api/prompts/${edit.id}` : '/api/prompts', { method: edit.id ? 'PUT' : 'POST', body: { ...edit, tags: edit.tags || [], is_template: /\{[^{}\s]{1,16}\}/.test(edit.content || '') } })
-      setEdit(null); reload(); toast('已保存')
-    } catch (e: any) { toast(e.message, 'err') }
-  }
   const saveTpl = async (t: typeof builtinTemplates[number]) => {
     await api('/api/prompts', { body: { title: t.name, content: t.content, tags: t.tags, is_template: true } })
     reload(); toast('已存入我的提示词')
@@ -273,7 +282,7 @@ function MineTab() {
                   {mine(p) && <button className="icon-btn sm" onClick={() => setEdit(p)} aria-label="编辑" title="编辑"><Pencil size={16} /></button>}
                   <button className="icon-btn sm is-danger" onClick={() => del(p)} aria-label="删除" title="删除"><Trash2 size={16} /></button>
                   <span className="grow" />
-                  <button className="btn btn-primary btn-sm" onClick={() => use(p.content, p.id, mine(p))}>套用</button>
+                  <button className="btn btn-primary btn-sm" onClick={() => use(p.content, p.title, p.id, mine(p))}>套用</button>
                 </div>
               </article>
             ))}
@@ -295,21 +304,14 @@ function MineTab() {
                 <div className="mcard-foot">
                   <button className="icon-btn sm" title="存入我的提示词" aria-label="存入我的提示词" onClick={() => saveTpl(t)}><BookmarkPlus size={16} /></button>
                   <span className="grow" />
-                  <button className="btn btn-primary btn-sm" onClick={() => use(t.content)}>套用</button>
+                  <button className="btn btn-primary btn-sm" onClick={() => use(t.content, t.name)}>套用</button>
                 </div>
               </article>
             )
           })}
         </div>
       </div>
-      <Modal open={!!edit} onClose={() => setEdit(null)} title={edit?.id ? '编辑提示词' : '新建提示词'}
-        footer={<><button className="btn btn-secondary" onClick={() => setEdit(null)}>取消</button><button className="btn btn-primary" onClick={save}>保存</button></>}>
-        {edit && <>
-          <label className="field"><span className="field-label">标题</span><input className="input" value={edit.title || ''} onChange={e => setEdit({ ...edit, title: e.target.value })} placeholder="留空则取内容开头" /></label>
-          <label className="field"><span className="field-label">内容</span><textarea className="input" rows={6} value={edit.content || ''} onChange={e => setEdit({ ...edit, content: e.target.value })} placeholder="可用 {角色}、{场景} 这样的变量" /></label>
-          <label className="field"><span className="field-label">标签</span><TagInput value={edit.tags || []} onChange={tags => setEdit({ ...edit, tags })} /></label>
-        </>}
-      </Modal>
+      <PromptEditModal edit={edit} setEdit={setEdit} onSaved={reload} />
     </>
   )
 }

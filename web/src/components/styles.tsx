@@ -57,6 +57,13 @@ export function StyleEditorHost() {
     const src = ed.mode === 'edit' ? ed.style : ed.draft
     if (src) setF({ name: src.name, category: src.category, subcategory: src.subcategory, style_prompt: src.style_prompt, palette: src.palette.map(c => ({ ...c })) })
   }, [ed?.draft, ed?.style])
+  // 审阅期间给源图续期，避免长时间打开弹窗后源图被清理
+  const refId = ed?.draft?.ref_id
+  useEffect(() => {
+    if (!refId) return
+    const t = setInterval(() => { api('/api/refs/touch', { body: { ids: [refId] } }).catch(() => {}) }, 10 * 60e3)
+    return () => clearInterval(t)
+  }, [refId])
   if (!ed) return null
   const close = () => { if (ed.preview?.startsWith('blob:')) URL.revokeObjectURL(ed.preview); setStyleEditor(null) }
   const img = ed.mode === 'edit' ? ed.style?.source || ed.style?.thumb : ed.draft?.source_url || ed.preview
@@ -76,9 +83,17 @@ export function StyleEditorHost() {
     setSaving(true)
     try {
       const body = { ...f, palette }
-      const st = ed.mode === 'edit' && ed.style
-        ? await api<Style>(`/api/styles/${ed.style.id}`, { method: 'PUT', body })
-        : await api<Style>('/api/styles', { body: { ...body, ref_id: ed.draft?.ref_id } })
+      let st: Style
+      if (ed.mode === 'edit' && ed.style) st = await api<Style>(`/api/styles/${ed.style.id}`, { method: 'PUT', body })
+      else {
+        try { st = await api<Style>('/api/styles', { body: { ...body, ref_id: ed.draft?.ref_id } }) }
+        catch (e: any) {
+          // 源图已失效时不丢掉已经改好的内容：不带源图保存
+          if (!/源图已失效/.test(e.message)) throw e
+          st = await api<Style>('/api/styles', { body })
+          toast('源图已过期，已保存色卡和描述（不含源图）', 'info')
+        }
+      }
       await reloadStyles()
       if (apply) {
         if (ed.target === 'compare' && applyStyle.current) applyStyle.current(st.id)
@@ -201,11 +216,14 @@ export function StylePill({ value, styleRef, onChange, refSupported, target = 'g
             ))}
           </div>
           {styles.length > 0 && (
-            <label className={`spick-ref ${refSupported && cur?.source ? '' : 'is-disabled'}`} title={!refSupported ? '当前模型不支持参考图' : cur && !cur.source ? '这个风格没有源图' : undefined}>
-              <input type="checkbox" checked={styleRef && refSupported} disabled={!refSupported || !cur?.source} onChange={e => onChange(value, e.target.checked)} />
-              <span className="cbox">{styleRef && refSupported && <Check size={11} strokeWidth={3} />}</span>
-              <span>同时附源图作参考</span>
-            </label>
+            <>
+              <label className={`spick-ref ${refSupported && cur?.source ? '' : 'is-disabled'}`}>
+                <input type="checkbox" checked={styleRef && refSupported} disabled={!refSupported || !cur?.source} onChange={e => onChange(value, e.target.checked)} />
+                <span className="cbox">{styleRef && refSupported && <Check size={11} strokeWidth={3} />}</span>
+                <span>同时附源图作参考</span>
+              </label>
+              {(!refSupported || !cur || !cur.source) && <div className="spick-ref-note">{!refSupported ? '当前模型不支持参考图，换个模型才能附源图' : !cur ? '先选一个风格' : '这个风格没有源图'}</div>}
+            </>
           )}
           <div className="mpick-foot">
             <button className="menu-item" onClick={() => { setOpen(false); pk.pick() }}><ImagePlus size={14} /><span className="menu-label">从图片提取风格</span></button>

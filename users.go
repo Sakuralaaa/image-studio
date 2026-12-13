@@ -471,15 +471,16 @@ func usedToday(uid int64) int {
 }
 
 type QuotaInfo struct {
-	Limit     int  `json:"limit"` // 0 不限
-	Used      int  `json:"used"`
-	Bonus     int  `json:"bonus"`
-	Remaining int  `json:"remaining"` // 不限时为 -1
-	Unlimited bool `json:"unlimited"`
+	Limit     int   `json:"limit"` // 0 不限
+	Used      int   `json:"used"`
+	Bonus     int   `json:"bonus"`
+	Remaining int   `json:"remaining"` // 不限时为 -1
+	Unlimited bool  `json:"unlimited"`
+	ResetsAt  int64 `json:"resets_at"` // 每日额度下次重置时间（毫秒）
 }
 
 func quotaInfo(u *User) QuotaInfo {
-	q := QuotaInfo{Limit: effectiveQuota(u), Used: usedToday(u.ID), Bonus: u.Bonus}
+	q := QuotaInfo{Limit: effectiveQuota(u), Used: usedToday(u.ID), Bonus: u.Bonus, ResetsAt: quotaResetAt()}
 	if q.Limit == 0 {
 		q.Unlimited, q.Remaining = true, -1
 		return q

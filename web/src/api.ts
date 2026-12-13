@@ -19,7 +19,9 @@ export interface Recipe {
   prompt: string; sent_prompt: string; params: Params; endpoint: string
   duration_ms: number; tool_path: boolean; kind: string; group_id: string; ref_count: number
   style_id?: number; style_name?: string; style_ref?: boolean
+  ref_items?: RefItem[]
 }
+export interface RefItem { id: number; url: string }
 export interface Img {
   id: number; job_id: number; url: string; thumb: string; width: number; height: number
   bytes: number; format: string; favorite: boolean; fav_at: number; album: string
@@ -30,9 +32,9 @@ export interface Job {
   id: number; kind: string; group_id: string; slot: number; channel_id: number
   channel_name: string; api_type: string; model: string; prompt: string; params: Params
   refs: number[]; sent_prompt: string; endpoint: string
-  status: 'queued' | 'running' | 'done' | 'failed'; error: string; tool_path: boolean
+  status: 'queued' | 'running' | 'done' | 'failed' | 'canceled'; error: string; tool_path: boolean
   started_at: number; finished_at: number; duration_ms: number; created_at: number; images: Img[]
-  style_id?: number; style_name?: string; style_ref?: boolean
+  style_id?: number; style_name?: string; style_ref?: boolean; ref_items?: RefItem[]
 }
 export interface PromptItem {
   id: number; title: string; content: string; is_template: boolean; tags: string[]
@@ -51,7 +53,7 @@ export interface StyleDraft {
   analyzed: boolean; configured: boolean; analysis_error?: string
 }
 export interface Facet { name: string; count: number }
-export interface Quota { limit: number; used: number; bonus: number; remaining: number; unlimited: boolean }
+export interface Quota { limit: number; used: number; bonus: number; remaining: number; unlimited: boolean; resets_at?: number }
 export interface Me { id: number; username: string; nickname: string; role: 'admin' | 'user'; nsfw: boolean; display: string }
 export interface MeInfo { authed: boolean; user?: Me; quota?: Quota; register_mode: 'closed' | 'open' | 'invite'; retention_hours?: number; version: string }
 export interface UserRow {

@@ -21,7 +21,7 @@ import (
 var webFS embed.FS
 
 var (
-	version   = "0.5.0"
+	version   = "0.5.1"
 	dataDir   string
 	adminPass string
 	secret    []byte
@@ -113,6 +113,11 @@ func routes(m *http.ServeMux) {
 	a("GET /api/jobs", handleJobList)
 	a("GET /api/jobs/{id}", handleJobGet)
 	a("DELETE /api/jobs/{id}", handleJobDelete)
+	a("POST /api/jobs/{id}/cancel", handleJobCancel)
+	a("POST /api/jobs/{id}/retry", handleJobRetry)
+	a("POST /api/jobs/preview", handleJobPreview)
+	a("POST /api/refs/touch", handleRefTouch)
+	a("POST /api/images/delete", handleImageBulkDelete)
 
 	a("POST /api/compare", handleCompareCreate)
 	a("GET /api/compare", handleCompareList)

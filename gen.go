@@ -70,23 +70,24 @@ func jobWant(ch *Channel, p Params) int {
 	return n
 }
 
-func createJob(u *User, in JobIn, kind, group string, slot int) (int64, error) {
+// prepareJob 校验并补全任务参数（创建、重试、预览共用），不扣额度
+func prepareJob(u *User, in JobIn) (*Channel, JobIn, error) {
 	in.Prompt = strings.TrimSpace(in.Prompt)
 	if in.Prompt == "" {
-		return 0, errors.New("提示词不能为空")
+		return nil, in, errors.New("提示词不能为空")
 	}
 	ch, err := getChannel(in.ChannelID)
 	if err != nil {
-		return 0, errors.New("模型不可用")
+		return nil, in, errors.New("模型不可用")
 	}
 	if in.Model == "" {
 		if len(ch.Models) == 0 {
-			return 0, errors.New("请先为渠道选择模型")
+			return nil, in, errors.New("请先为渠道选择模型")
 		}
 		in.Model = ch.Models[0]
 	}
 	if !canUseChannelModel(u, ch, in.Model) {
-		return 0, errors.New("没有这个模型的使用权限")
+		return nil, in, errors.New("没有这个模型的使用权限")
 	}
 	if in.Refs == nil {
 		in.Refs = []int64{}
@@ -94,7 +95,7 @@ func createJob(u *User, in JobIn, kind, group string, slot int) (int64, error) {
 	if in.StyleID > 0 {
 		block, name, file, err := styleForJob(u, in.StyleID)
 		if err != nil {
-			return 0, err
+			return nil, in, err
 		}
 		in.styleBlock, in.styleName = block, name
 		if in.StyleRef && file != "" && ch.Caps.Refs.Mode != "off" {
@@ -105,23 +106,45 @@ func createJob(u *User, in JobIn, kind, group string, slot int) (int64, error) {
 	} else {
 		in.StyleRef = false
 	}
-	// 参考图必须是自己上传的
-	if !u.IsAdmin() {
-		for _, rid := range in.Refs {
-			var owner int64
-			if db.QueryRow(`SELECT user_id FROM refs WHERE id=?`, rid).Scan(&owner) != nil || owner != u.ID {
-				return 0, errors.New("参考图不存在，请重新上传")
-			}
+	// 参考图必须是自己上传的，并且还没被清理
+	for _, rid := range in.Refs {
+		var owner int64
+		if db.QueryRow(`SELECT user_id FROM refs WHERE id=?`, rid).Scan(&owner) != nil || (!u.IsAdmin() && owner != u.ID) {
+			return nil, in, errors.New("参考图已失效，请重新添加")
 		}
 	}
-	if refMax := ch.Caps.Refs.Max; ch.Caps.Refs.Mode != "off" && refMax > 0 {
-		room := refMax
-		if in.StyleRef {
-			room-- // 风格源图占一个参考图位置
+	// 超过上限直接报错，不再静默丢弃
+	if len(in.Refs) > 0 {
+		room := refRoom(ch, in.StyleRef)
+		if room == 0 {
+			return nil, in, errors.New("当前模型不支持参考图，请移除参考图或换一个模型")
 		}
-		if len(in.Refs) > room {
-			in.Refs = in.Refs[:max(0, room)]
+		if room > 0 && len(in.Refs) > room {
+			return nil, in, fmt.Errorf("参考图超过上限：当前模型最多 %d 张%s，请移除 %d 张", room, map[bool]string{true: "（风格源图已占 1 张）", false: ""}[in.StyleRef], len(in.Refs)-room)
 		}
+	}
+	return ch, in, nil
+}
+
+// refRoom 还能放多少张用户参考图：-1 不限，0 不支持
+func refRoom(ch *Channel, styleRef bool) int {
+	if ch.Caps.Refs.Mode == "off" {
+		return 0
+	}
+	if ch.Caps.Refs.Max <= 0 {
+		return -1
+	}
+	room := ch.Caps.Refs.Max
+	if styleRef {
+		room-- // 风格源图占一个参考图位置
+	}
+	return max(0, room)
+}
+
+func createJob(u *User, in JobIn, kind, group string, slot int) (int64, error) {
+	ch, in, err := prepareJob(u, in)
+	if err != nil {
+		return 0, err
 	}
 	want := jobWant(ch, in.Params)
 	resv, err := reserveQuota(u, want, slot == 0)
@@ -131,10 +154,14 @@ func createJob(u *User, in JobIn, kind, group string, slot int) (int64, error) {
 	res, err := db.Exec(`INSERT INTO jobs(kind,group_id,slot,channel_id,channel_name,api_type,model,prompt,params,refs,status,created_at,user_id,quota_daily,quota_bonus,quota_day,style_id,style_name,style_ref) VALUES(?,?,?,?,?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?)`,
 		kind, group, slot, ch.ID, ch.Name, ch.APIType, in.Model, in.Prompt, mustJSON(in.Params), mustJSON(in.Refs), now(), u.ID, resv.daily, resv.bonus, resv.day, in.StyleID, in.styleName, b2i(in.StyleRef))
 	if err != nil {
+		refundReservation(u.ID, resv)
 		return 0, err
 	}
 	id, _ := res.LastInsertId()
-	go runJob(id, ch, in, want)
+	touchRefs(in.Refs)
+	ctx, cancel := context.WithCancel(context.Background())
+	jobCancels.Store(id, cancel)
+	go runJob(ctx, id, ch, in, want)
 	return id, nil
 }
 
@@ -161,14 +188,29 @@ type genResult struct {
 	toolPath bool
 }
 
-func runJob(id int64, ch *Channel, in JobIn, want int) {
-	genSem <- struct{}{}
-	defer func() { <-genSem }()
-	start := time.Now()
+func runJob(parent context.Context, id int64, ch *Channel, in JobIn, want int) {
 	saved := 0
 	// 没生成出来的张数退回额度
 	defer func() { refundQuota(id, want-saved) }()
-	_, _ = db.Exec(`UPDATE jobs SET status='running', started_at=? WHERE id=?`, start.UnixMilli(), id)
+	defer func() {
+		if c, ok := jobCancels.LoadAndDelete(id); ok {
+			c.(context.CancelFunc)()
+		}
+	}()
+	// 排队中也能取消
+	select {
+	case genSem <- struct{}{}:
+	case <-parent.Done():
+		markCanceled(id, 0)
+		return
+	}
+	defer func() { <-genSem }()
+	start := time.Now()
+	if parent.Err() != nil {
+		markCanceled(id, 0)
+		return
+	}
+	_, _ = db.Exec(`UPDATE jobs SET status='running', started_at=? WHERE id=? AND status='queued'`, start.UnixMilli(), id)
 
 	fail := func(msg string) {
 		_, _ = db.Exec(`UPDATE jobs SET status='failed', error=?, finished_at=?, duration_ms=? WHERE id=?`, msg, now(), time.Since(start).Milliseconds(), id)
@@ -197,7 +239,7 @@ func runJob(id int64, ch *Channel, in JobIn, want int) {
 	plan := buildPlan(ch, in, len(refs) > 0)
 	_, _ = db.Exec(`UPDATE jobs SET sent_prompt=?, sent_body=?, endpoint=? WHERE id=?`, plan.Prompt, mustJSON(plan.Body), plan.Endpoint, id)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, 8*time.Minute)
 	defer cancel()
 
 	var all [][]byte
@@ -205,6 +247,10 @@ func runJob(id int64, ch *Channel, in JobIn, want int) {
 	var lastErr error
 	for i := 0; i < plan.Calls; i++ {
 		res, err := doCall(ctx, ch, plan, refs)
+		if err != nil && ctx.Err() != nil {
+			lastErr = errors.New("请求超时")
+			break
+		}
 		if err != nil && isRetryable(err) && ctx.Err() == nil {
 			time.Sleep(2 * time.Second)
 			res, err = doCall(ctx, ch, plan, refs)
@@ -223,6 +269,10 @@ func runJob(id int64, ch *Channel, in JobIn, want int) {
 		_, _ = db.Exec(`UPDATE channels SET tool_path_at=? WHERE id=?`, now(), ch.ID)
 	} else if len(all) > 0 {
 		_, _ = db.Exec(`UPDATE channels SET tool_path_at=0 WHERE id=?`, ch.ID) // 恢复正常后清除标记
+	}
+	if len(all) == 0 && errors.Is(parent.Err(), context.Canceled) {
+		markCanceled(id, time.Since(start).Milliseconds())
+		return
 	}
 	if len(all) == 0 {
 		msg := "没有返回图片"
@@ -792,6 +842,7 @@ type JobOut struct {
 	StyleID     int64           `json:"style_id"`
 	StyleName   string          `json:"style_name"`
 	StyleRef    bool            `json:"style_ref"`
+	RefItems    []RefItem       `json:"ref_items"`
 }
 
 const jobCols = `id,kind,group_id,slot,channel_id,channel_name,api_type,model,prompt,params,refs,sent_prompt,endpoint,status,error,tool_path,started_at,finished_at,duration_ms,created_at,user_id,style_id,style_name,style_ref`
@@ -818,6 +869,7 @@ func loadJob(id int64) (*JobOut, error) {
 	}
 	imgs, _ := queryImages(`WHERE i.job_id=? ORDER BY i.id`, id)
 	j.Images = imgs
+	j.RefItems = refItems(jobRefIDs(j))
 	return j, nil
 }
 
@@ -842,6 +894,7 @@ func queryJobs(where string, args ...any) ([]*JobOut, error) {
 	for _, j := range out {
 		imgs, _ := queryImages(`WHERE i.job_id=? ORDER BY i.id`, j.ID)
 		j.Images = imgs
+		j.RefItems = refItems(jobRefIDs(j))
 	}
 	return out, nil
 }
@@ -902,13 +955,14 @@ func handleJobGet(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, j)
 }
 
-// 删除任务记录（不删已收藏的图）
+// 删除任务记录（不删已保留的图）
 func handleJobDelete(w http.ResponseWriter, r *http.Request) {
 	if _, ok := ownedJob(r); !ok {
 		httpErr(w, 404, "任务不存在")
 		return
 	}
 	id := pathID(r)
+	cancelJob(id) // 进行中的先停下
 	imgs, _ := queryImages(`WHERE i.job_id=? AND i.favorite=0`, id)
 	for _, im := range imgs {
 		deleteImage(im.ID)

@@ -18,13 +18,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gen2brain/webp"
-	"golang.org/x/image/draw"
-	_ "golang.org/x/image/webp"
-	_ "golang.org/x/image/bmp"
-	_ "golang.org/x/image/tiff"
-	_ "github.com/gen2brain/heic"
 	_ "github.com/gen2brain/avif"
+	_ "github.com/gen2brain/heic"
+	"github.com/gen2brain/webp"
+	_ "golang.org/x/image/bmp"
+	"golang.org/x/image/draw"
+	_ "golang.org/x/image/tiff"
+	_ "golang.org/x/image/webp"
 )
 
 func sniffFormat(data []byte) (ext, mime string) {
@@ -42,7 +42,7 @@ func sniffFormat(data []byte) (ext, mime string) {
 }
 
 func convertRef(data []byte) ([]byte, string, string, error) {
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, _, err := decodeBounded(data)
 	if err != nil {
 		return nil, "", "", err
 	}
@@ -98,7 +98,7 @@ func saveImage(jobID int64, data []byte) error {
 }
 
 func makeThumb(data []byte, name string) (string, error) {
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, _, err := decodeBounded(data)
 	if err != nil {
 		return "", err
 	}
@@ -189,6 +189,7 @@ type Recipe struct {
 	StyleID     int64           `json:"style_id"`
 	StyleName   string          `json:"style_name"`
 	StyleRef    bool            `json:"style_ref"`
+	RefItems    []RefItem       `json:"ref_items"` // 仍可用的参考图，用于「拿来改」
 }
 
 const imgSelect = `SELECT i.id,i.job_id,i.file,i.thumb,i.width,i.height,i.bytes,i.format,i.favorite,i.fav_at,i.album,i.tags,i.created_at,
@@ -222,6 +223,7 @@ func queryImages(where string, args ...any) ([]*ImageOut, error) {
 		var rl []int64
 		_ = json.Unmarshal([]byte(refs), &rl)
 		im.Recipe.RefCount = len(rl)
+		im.Recipe.RefItems = refItems(rl)
 		_ = json.Unmarshal([]byte(tags), &im.Tags)
 		if im.Tags == nil {
 			im.Tags = []string{}
@@ -604,7 +606,7 @@ func cleanupOnce() int {
 	// 过期参考图
 	// 参考图至少保留一天，免得输入框里刚上传的图被清掉
 	refCut := min(cut, time.Now().Add(-24*time.Hour).UnixMilli())
-	rrows, err := db.Query(`SELECT id,file FROM refs WHERE created_at<?`, refCut)
+	rrows, err := db.Query(`SELECT id,file FROM refs WHERE MAX(created_at,touched_at)<?`, refCut)
 	if err == nil {
 		type rf struct {
 			id   int64

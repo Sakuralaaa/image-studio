@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { api, type Channel, type MeInfo, type Me, type Quota, type Params, type Style, type StyleDraft } from './api'
+import { api, type Channel, type MeInfo, type Me, type Quota, type Params, type Style, type StyleDraft, type Img, type Job } from './api'
 import { fillVars } from './data/snippets'
 
 export type Route = 'generate' | 'compare' | 'assets' | 'settings'
@@ -14,6 +14,8 @@ export interface Composer {
   text: string; chips: string[]; vars: Record<string, string>; refs: RefImg[]
   channelId: number | null; model: string; params: Params
   styleId: number | null; styleRef: boolean
+  /** 用户自己选过的参数；切换模型时据此尽量恢复，不因中途换到不支持的模型而丢失 */
+  wanted?: Params
 }
 
 const emptyComposer: Composer = { text: '', chips: [], vars: {}, refs: [], channelId: null, model: '', params: { n: 1 }, styleId: null, styleRef: false }
@@ -26,7 +28,18 @@ export interface StyleEditor {
 export type StyleSource = { file: File } | { imageId: number; preview?: string } | { refId: number; preview?: string }
 
 export type ThemePref = 'system' | 'light' | 'dark'
-interface Toast { id: number; text: string; kind: 'ok' | 'err' | 'info' }
+export interface ToastAction { label: string; fn: () => void }
+interface Toast { id: number; text: string; kind: 'ok' | 'err' | 'info'; action?: ToastAction }
+export interface ToastOpts { action?: ToastAction; ms?: number }
+/** 套用提示词时输入框已有内容：让用户选替换还是追加 */
+export interface ApplyAsk { title: string; preview: string; onPick: (mode: 'replace' | 'append') => void }
+export interface ApplyReq {
+  text: string; label: string
+  /** 编辑类条目带参考图：替换时换掉原参考图，追加时接在后面 */
+  refs?: () => Promise<RefImg[]>
+  /** 套用后再执行（比如记录使用次数） */
+  after?: () => void
+}
 
 interface Store {
   me: Me; isAdmin: boolean; quota: Quota | null; retentionHours: number; reloadMe: () => void
@@ -35,8 +48,17 @@ interface Store {
   composer: Composer; setComposer: (p: Partial<Composer> | ((c: Composer) => Partial<Composer>)) => void
   addChip: (t: string) => void
   finalPrompt: string
-  toast: (text: string, kind?: Toast['kind']) => void
+  toast: (text: string, kind?: Toast['kind'], opts?: ToastOpts) => void
+  dismissToast: (id: number) => void
   toasts: Toast[]
+  /** 整体改写输入框，并给出「撤销」 */
+  replaceComposer: (patch: Partial<Composer>, msg: string, kind?: Toast['kind']) => void
+  applyPrompt: (req: ApplyReq) => void
+  applyAsk: ApplyAsk | null; setApplyAsk: (a: ApplyAsk | null) => void
+  hiddenImgs: Set<number>
+  deleteImages: (imgs: Img[]) => boolean
+  jobHook: Hook<(j: Job) => void>
+  pushJob: (j: Job) => void
   theme: ThemePref; setTheme: (t: ThemePref) => void
   galleryTick: number; bumpGallery: () => void
   market: MarketOpen | null; openMarket: (m?: MarketOpen) => void; closeMarket: () => void
@@ -87,6 +109,10 @@ export function StoreProvider({ children, info }: { children: ReactNode; info: M
   const [stylesLoaded, setStylesLoaded] = useState(false)
   const [styleEditor, setStyleEditor] = useState<StyleEditor | null>(null)
   const applyStyle = useRef<((id: number | null) => void) | null>(null)
+  const jobHook = useRef<((j: Job) => void) | null>(null)
+  const [applyAsk, setApplyAsk] = useState<ApplyAsk | null>(null)
+  const [hiddenImgs, setHidden] = useState<Set<number>>(() => new Set())
+  const pendingDel = useRef<Map<number, number[]>>(new Map())
   const reloadStyles = useCallback(async () => {
     const l = await api<Style[]>('/api/styles')
     setStyles(l); setStylesLoaded(true)
@@ -147,10 +173,83 @@ export function StoreProvider({ children, info }: { children: ReactNode; info: M
     setComposerState(c => ({ ...c, ...(typeof p === 'function' ? p(c) : p) }))
   }, [])
 
-  const toast = useCallback((text: string, kind: Toast['kind'] = 'ok') => {
+  const dismissToast = useCallback((id: number) => setToasts(ts => ts.filter(t => t.id !== id)), [])
+  const toast = useCallback((text: string, kind: Toast['kind'] = 'ok', opts: ToastOpts = {}) => {
     const id = tid.current++
-    setToasts(ts => [...ts.slice(-3), { id, text, kind }])
-    setTimeout(() => setToasts(ts => ts.filter(t => t.id !== id)), kind === 'err' ? 4200 : 2400)
+    const action = opts.action ? { label: opts.action.label, fn: () => { opts.action!.fn(); setToasts(ts => ts.filter(t => t.id !== id)) } } : undefined
+    // 同一时间只保留最新的一个「撤销」，避免点错
+    setToasts(ts => [...ts.filter(t => !(action && t.action)).slice(-3), { id, text, kind, action }])
+    setTimeout(() => setToasts(ts => ts.filter(t => t.id !== id)), opts.ms || (action ? 6000 : kind === 'err' ? 4200 : 2400))
+  }, [])
+
+  const composerRef = useRef(composer)
+  composerRef.current = composer
+  const replaceComposer = useCallback((patch: Partial<Composer>, msg: string, kind: Toast['kind'] = 'ok') => {
+    const prev = composerRef.current
+    setComposerState(c => ({ ...c, ...patch }))
+    toast(msg, kind, { action: { label: '撤销', fn: () => setComposerState(prev) } })
+  }, [toast])
+
+  const applyPrompt = useCallback((req: ApplyReq) => {
+    const c0 = composerRef.current
+    const run = (mode: 'replace' | 'append') => {
+      const prev = composerRef.current
+      const old = prev.text.trimEnd()
+      const patch: Partial<Composer> = mode === 'replace'
+        ? { text: req.text, chips: [], vars: {}, ...(req.refs ? { refs: [] } : {}) }
+        : { text: old ? old + '\n' + req.text : req.text }
+      setComposerState(c => ({ ...c, ...patch }))
+      setMarket(null)
+      go('generate')
+      req.after?.()
+      const undo = { label: '撤销', fn: () => setComposerState(prev) }
+      if (!req.refs) { toast(mode === 'replace' ? `已套用${req.label}` : `已追加${req.label}`, 'ok', { action: undo }); return }
+      toast('正在载入参考图', 'info')
+      req.refs().then(refs => {
+        setComposerState(c => ({ ...c, refs: [...c.refs, ...refs] }))
+        toast(refs.length ? `已套用，载入 ${refs.length} 张参考图` : '已套用，参考图载入失败', refs.length ? 'ok' : 'err', { action: undo })
+      })
+    }
+    const has = !!(c0.text.trim() || c0.chips.length || c0.refs.length)
+    if (!has) { run('replace'); return }
+    setApplyAsk({ title: req.label, preview: req.text, onPick: m => { setApplyAsk(null); run(m) } })
+  }, [toast])
+
+  // 删除图片：先从界面隐藏，6 秒内可撤销，之后才真正删除；关闭页面时立即提交
+  const flushDel = useCallback((key: number, keepalive = false) => {
+    const ids = pendingDel.current.get(key)
+    if (!ids) return
+    pendingDel.current.delete(key)
+    fetch('/api/images/delete', { method: 'POST', credentials: 'same-origin', keepalive, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) })
+      .then(() => setTick(x => x + 1)).catch(() => {})
+  }, [])
+  useEffect(() => {
+    const f = () => pendingDel.current.forEach((_, k) => flushDel(k, true))
+    window.addEventListener('pagehide', f)
+    return () => window.removeEventListener('pagehide', f)
+  }, [flushDel])
+  const deleteImages = useCallback((imgs: Img[]) => {
+    if (!imgs.length) return false
+    const kept = imgs.filter(i => i.favorite).length
+    if (imgs.length > 1 && !confirm(`删除所选 ${imgs.length} 张图片？${kept ? `其中 ${kept} 张已保留。` : ''}`)) return false
+    if (imgs.length === 1 && kept && !confirm('这张图已保留，确定删除吗？')) return false
+    const ids = imgs.map(i => i.id)
+    setHidden(h => { const n = new Set(h); ids.forEach(id => n.add(id)); return n })
+    const key = window.setTimeout(() => flushDel(key), 6000)
+    pendingDel.current.set(key, ids)
+    toast(imgs.length > 1 ? `已删除 ${imgs.length} 张` : '已删除', 'ok', {
+      action: { label: '撤销', fn: () => {
+        window.clearTimeout(key); pendingDel.current.delete(key)
+        setHidden(h => { const n = new Set(h); ids.forEach(id => n.delete(id)); return n })
+      } },
+    })
+    return true
+  }, [toast, flushDel])
+
+  const pushJob = useCallback((j: Job) => {
+    sessionStorage.setItem('studio.job', String(j.id))
+    if (jobHook.current) jobHook.current(j)
+    go('generate')
   }, [])
 
   const addChip = useCallback((t: string) => {
@@ -175,7 +274,7 @@ export function StoreProvider({ children, info }: { children: ReactNode; info: M
   const bumpGallery = useCallback(() => setTick(x => x + 1), [])
 
   const me = meInfo.user!
-  const value: Store = { me, isAdmin: me.role === 'admin', quota: meInfo.quota || null, retentionHours: meInfo.retention_hours || 0, reloadMe, route, go, channels, reloadChannels, channelsLoaded, composer, setComposer, addChip, finalPrompt, toast, toasts, theme, setTheme, galleryTick, bumpGallery, market, openMarket, closeMarket, genView, setGenView, styles, stylesLoaded, reloadStyles, styleEditor, setStyleEditor, extractStyle, applyStyle }
+  const value: Store = { me, isAdmin: me.role === 'admin', quota: meInfo.quota || null, retentionHours: meInfo.retention_hours || 0, reloadMe, route, go, channels, reloadChannels, channelsLoaded, composer, setComposer, addChip, finalPrompt, toast, dismissToast, toasts, replaceComposer, applyPrompt, applyAsk, setApplyAsk, hiddenImgs, deleteImages, jobHook, pushJob, theme, setTheme, galleryTick, bumpGallery, market, openMarket, closeMarket, genView, setGenView, styles, stylesLoaded, reloadStyles, styleEditor, setStyleEditor, extractStyle, applyStyle }
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

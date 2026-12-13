@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react'
-import { Sun, Moon, ArrowRight, LogOut } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Sun, Moon, ArrowRight, LogOut, Monitor, CircleUser, Settings2 } from 'lucide-react'
 import { api, setUnauthorizedHandler, type MeInfo } from './api'
 import { StoreProvider, useStore, type Route } from './store'
 import Generate from './pages/Generate'
 import Compare from './pages/Compare'
 import Assets from './pages/Assets'
 import Settings from './pages/Settings'
-import { Spinner } from './components/ui'
+import { Modal, Pop, Segmented, Spinner } from './components/ui'
 import { PromptMarket } from './components/market'
 import { StyleEditorHost } from './components/styles'
 
@@ -38,16 +38,20 @@ export function Seal({ size = 28 }: { size?: number }) {
   )
 }
 
+const themeNext: Record<string, 'light' | 'dark' | 'system'> = { light: 'dark', dark: 'system', system: 'light' }
+const themeName: Record<string, string> = { light: '浅色', dark: '深色', system: '跟随系统' }
+
 function Shell() {
-  const { route, go, toasts, setTheme } = useStore()
-  const [, force] = useState(0)
+  const { route, go, toasts, setTheme, theme, me } = useStore()
+  const [menu, setMenu] = useState(false)
+  const acct = useRef<HTMLButtonElement>(null)
   const [scrolled, setScrolled] = useState(false)
   useEffect(() => {
     const f = () => setScrolled(window.scrollY > 4)
     f(); window.addEventListener('scroll', f, { passive: true })
     return () => window.removeEventListener('scroll', f)
   }, [])
-  const isDark = document.documentElement.dataset.theme === 'dark'
+  const ThemeIcon = theme === 'system' ? Monitor : theme === 'dark' ? Moon : Sun
   const Page = { generate: Generate, compare: Compare, assets: Assets, settings: Settings }[route]
   const logout = async () => { await api('/api/logout', { method: 'POST' }); location.reload() }
   return (
@@ -60,15 +64,49 @@ function Shell() {
           ))}
         </nav>
         <div className="top-actions">
-          <button className="icon-btn" onClick={() => { setTheme(isDark ? 'light' : 'dark'); force(x => x + 1) }} aria-label="切换主题" title={isDark ? '浅色' : '深色'}>{isDark ? <Sun size={18} /> : <Moon size={18} />}</button>
+          <button className="icon-btn hide-xs" onClick={() => setTheme(themeNext[theme])} aria-label={`主题：${themeName[theme]}，点击切换到${themeName[themeNext[theme]]}`} title={`主题：${themeName[theme]} · 点击切换到${themeName[themeNext[theme]]}`}><ThemeIcon size={18} /></button>
           <button className="icon-btn hide-xs" onClick={logout} aria-label="退出登录" title="退出登录"><LogOut size={18} /></button>
+          <button ref={acct} className="icon-btn show-xs" onClick={() => setMenu(m => !m)} aria-label="账户与主题"><CircleUser size={20} /></button>
         </div>
       </header>
+      <Pop anchor={acct} open={menu} onClose={() => setMenu(false)} width={248}>
+        <div className="acct">
+          <div className="acct-name">{me.display || me.username}</div>
+          <Segmented size="sm" value={theme} onChange={v => setTheme(v as any)} options={[{ value: 'system', label: '系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }]} />
+          <button className="menu-item" onClick={() => { setMenu(false); sessionStorage.setItem('studio.settab', 'me'); go('settings') }}><Settings2 size={14} /><span className="menu-label">个人设置</span></button>
+          <button className="menu-item" onClick={logout}><LogOut size={14} /><span className="menu-label">退出登录</span></button>
+        </div>
+      </Pop>
       <main className="main"><Page key={route} /></main>
       <PromptMarket />
       <StyleEditorHost />
-      <div className="toasts">{toasts.map(t => <div key={t.id} className={`toast is-${t.kind}`}>{t.text}</div>)}</div>
+      <ApplyChoice />
+      <div className="toasts">{toasts.map(t => (
+        <div key={t.id} className={`toast is-${t.kind} ${t.action ? 'has-action' : ''}`}>
+          <span className="toast-text">{t.text}</span>
+          {t.action && <button className="toast-act" onClick={t.action.fn}>{t.action.label}</button>}
+        </div>
+      ))}</div>
     </div>
+  )
+}
+
+/** 套用提示词时输入框里已有内容：替换还是追加 */
+function ApplyChoice() {
+  const { applyAsk, setApplyAsk, composer } = useStore()
+  if (!applyAsk) return null
+  const cur = [composer.text.trim(), ...composer.chips].filter(Boolean).join('，')
+  const refs = composer.refs.length
+  return (
+    <Modal open onClose={() => setApplyAsk(null)} title={`套用${applyAsk.title}`} className="ask-modal"
+      footer={<>
+        <button className="btn btn-secondary" onClick={() => applyAsk.onPick('append')}>追加到末尾</button>
+        <button className="btn btn-primary" onClick={() => applyAsk.onPick('replace')}>替换</button>
+      </>}>
+      <p className="ask-text">输入框里已有内容{refs ? `和 ${refs} 张参考图` : ''}。替换会覆盖现有提示词，追加会接在后面；之后都可以撤销。</p>
+      {cur && <div className="ask-cur"><span className="field-label">当前</span><p>{cur}</p></div>}
+      <div className="ask-cur"><span className="field-label">将套用</span><p>{applyAsk.preview}</p></div>
+    </Modal>
   )
 }
 

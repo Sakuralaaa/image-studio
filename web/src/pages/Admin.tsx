@@ -262,7 +262,7 @@ export function System() {
       <section className="card gcard">
         <h3>临时图片</h3>
         <div className="g-row">
-          <span>未收藏的图片保留</span>
+          <span>没保留的图片保留</span>
           <div className="num-input"><input className="input" type="number" min={0} value={f.hours} onChange={e => setF({ ...f, hours: e.target.value })} /><span>小时</span></div>
           <Segmented size="sm" block={false} value={['24', '72', '168', '720'].includes(f.hours) ? f.hours : ''} onChange={v => setF({ ...f, hours: v })}
             options={[{ value: '24', label: '1 天' }, { value: '72', label: '3 天' }, { value: '168', label: '7 天' }, { value: '720', label: '30 天' }]} />
@@ -271,7 +271,7 @@ export function System() {
         {s && (
           <div className="stats">
             <div><b>{s.images - s.favorites}</b><span>临时 · {fmtBytes(s.bytes - s.fav_bytes)}</span></div>
-            <div><b>{s.favorites}</b><span>收藏 · {fmtBytes(s.fav_bytes)}</span></div>
+            <div><b>{s.favorites}</b><span>已保留 · {fmtBytes(s.fav_bytes)}</span></div>
             <div><b>{s.today_images}</b><span>今日生成</span></div>
           </div>
         )}
@@ -331,7 +331,8 @@ export function Personal() {
             <div><b>{quota.used}</b><span>已用</span></div>
             <div><b>{quota.bonus}</b><span>额外额度</span></div>
           </div>
-          {retentionHours > 0 && <p className="g-note">未收藏的图片保留 {retentionHours >= 24 && retentionHours % 24 === 0 ? `${retentionHours / 24} 天` : `${retentionHours} 小时`}，收藏后长期保存</p>}
+          {!quota.unlimited && !!quota.resets_at && <p className="g-note">每日 {quota.limit} 张，{new Date(quota.resets_at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} 重置；额外额度不会过期。</p>}
+          {retentionHours > 0 && <p className="g-note">没保留的图片 {retentionHours >= 24 && retentionHours % 24 === 0 ? `${retentionHours / 24} 天` : `${retentionHours} 小时`}后自动清理，点 ☆ 保留后长期保存</p>}
         </section>
       )}
       <section className="card gcard">

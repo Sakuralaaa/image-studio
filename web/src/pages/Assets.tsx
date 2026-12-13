@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Search, CheckSquare, PackageOpen, X, FolderOpen, ImagePlus } from 'lucide-react'
+import { Search, CheckSquare, PackageOpen, X, FolderOpen, ImagePlus, Trash2, Clock } from 'lucide-react'
 import { api, downloadPost, type Facet, type Img, type UserRow } from '../api'
 import { useStore } from '../store'
 import { Empty, Segmented, Select, Spinner } from '../components/ui'
@@ -24,7 +24,7 @@ export function UserScope({ value, onChange, tick, noCount }: { value: string; o
 }
 
 export default function Assets() {
-  const { galleryTick, toast, isAdmin } = useStore()
+  const { galleryTick, toast, isAdmin, hiddenImgs, deleteImages, retentionHours } = useStore()
   const [scope, setScope] = useState('me')
   const [kind, setKind] = useState<'' | 'temp' | 'fav'>('')
   const [q, setQ] = useState('')
@@ -45,10 +45,13 @@ export default function Assets() {
 
   const g = useImages({ fav: kind === 'fav' ? '1' : kind === 'temp' ? '0' : '', q: qd, album, tag, channel, model, user: isAdmin ? scope : '' }, galleryTick + tick)
   const sentinel = useSentinel(g.more, !!g.next)
+  const images = g.images.filter(i => !hiddenImgs.has(i.id))
   const actions = useImageActions(img => { if ((kind === 'fav' && !img.favorite) || (kind === 'temp' && img.favorite)) g.remove(img.id); else g.update(img); setTick(t => t + 1) }, id => { g.remove(id); setTick(t => t + 1) })
-  useEffect(() => { if (lb !== null && lb >= g.images.length) setLb(g.images.length ? g.images.length - 1 : null) }, [g.images.length])
+  useEffect(() => { if (lb !== null && lb >= images.length) setLb(images.length ? images.length - 1 : null) }, [images.length])
 
   const filtered = !!(qd || album || tag || channel || model)
+  const keep = retentionHours >= 24 && retentionHours % 24 === 0 ? `${retentionHours / 24} 天` : `${retentionHours} 小时`
+  const delSel = () => { if (deleteImages(sel.map(id => images.find(x => x.id === id)!).filter(Boolean))) setSel([]) }
   const temp = facets ? facets.total - facets.favorites : 0
   const toggle = (id: number) => setSel(s => (s.includes(id) ? s.filter(x => x !== id) : [...s, id]))
   const exportZip = () => {
@@ -64,17 +67,21 @@ export default function Assets() {
 
       <div className="toolbar">
         <Segmented block={false} value={kind || 'all'} onChange={v => { setKind(v === 'all' ? '' : v as any); if (v === 'temp') setAlbum('') }}
-          options={[{ value: 'all', label: '全部' }, { value: 'temp', label: `临时${facets ? ' ' + temp : ''}` }, { value: 'fav', label: `已收藏${facets ? ' ' + facets.favorites : ''}` }]} />
+          options={[{ value: 'all', label: '全部' }, { value: 'temp', label: `临时${facets ? ' ' + temp : ''}` }, { value: 'fav', label: `已保留${facets ? ' ' + facets.favorites : ''}` }]} />
         <div className="search"><Search size={16} /><input value={q} onChange={e => setQ(e.target.value)} placeholder={isAdmin ? "搜索提示词、标签、渠道或模型" : "搜索提示词、标签或模型"} /></div>
         {isAdmin && <UserScope value={scope} onChange={setScope} tick={tick} />}
         {isAdmin && facets && facets.channels.length > 1 && <Select className="filter-sel" value={channel} placeholder="全部渠道" onChange={setChannel} options={[{ value: '', label: '全部渠道' }, ...facets.channels.map(f => ({ value: f.name, label: f.name, hint: String(f.count) }))]} />}
         {facets && facets.models.length > 1 && <Select className="filter-sel" value={model} placeholder="全部模型" onChange={setModel} options={[{ value: '', label: '全部模型' }, ...facets.models.map(f => ({ value: f.name, label: f.name, hint: String(f.count) }))]} />}
         <button className={`btn ${selecting ? 'btn-primary' : 'btn-secondary'}`} onClick={() => { setSelecting(s => !s); setSel([]) }}>
-          {selecting ? <X size={16} /> : <CheckSquare size={16} />}<span className="hide-xs">{selecting ? '取消选择' : '批量选择'}</span>
+          {selecting ? <X size={16} /> : <CheckSquare size={16} />}<span>{selecting ? (sel.length ? `已选 ${sel.length}` : '取消') : '选择'}</span>
         </button>
-        {selecting && <button className="btn btn-secondary" disabled={!sel.length} onClick={() => actions.asRef(sel.map(id => g.images.find(x => x.id === id)!).filter(Boolean))}><ImagePlus size={16} /><span className="hide-xs">作为参考图{sel.length ? ` ${sel.length}` : ''}</span></button>}
-        <button className="btn btn-secondary" onClick={exportZip}><PackageOpen size={16} /><span className="hide-xs">{selecting ? `导出所选${sel.length ? ` ${sel.length}` : ''}` : '导出收藏'}</span></button>
+        {selecting && <button className="btn btn-secondary" disabled={!sel.length} onClick={() => actions.asRef(sel.map(id => images.find(x => x.id === id)!).filter(Boolean))} aria-label="作为参考图"><ImagePlus size={16} /><span className="hide-xs">作为参考图</span></button>}
+        {selecting && <button className="btn btn-secondary is-danger" disabled={!sel.length} onClick={delSel} aria-label="删除所选"><Trash2 size={16} /><span className="hide-xs">删除</span></button>}
+        <button className="btn btn-secondary" onClick={exportZip} aria-label={selecting ? '导出所选' : '导出已保留'}><PackageOpen size={16} /><span className="hide-xs">{selecting ? '导出所选' : '导出已保留'}</span></button>
       </div>
+      {retentionHours > 0 && kind !== 'fav' && (
+        <p className="gal-hint"><Clock size={14} />没保留的图片生成 {keep} 后自动清理，点图片右上角的 ☆ 保留就会一直留着{selecting ? '' : '；长按或点「选择」可多选'}</p>
+      )}
 
       {kind !== 'temp' && facets && (facets.albums.length > 0 || facets.tags.length > 0) && (
         <div className="albums">
@@ -91,16 +98,16 @@ export default function Assets() {
         </div>
       )}
 
-      {g.loaded && g.images.length === 0 ? (
-        <Empty art="stack" title={filtered ? '没有匹配的图片' : kind === 'fav' ? '还没有收藏' : kind === 'temp' ? '没有临时图片' : '还没有图片'} />
+      {g.loaded && images.length === 0 ? (
+        <Empty art="stack" title={filtered ? '没有匹配的图片' : kind === 'fav' ? '还没有保留的图片' : kind === 'temp' ? '没有临时图片' : '还没有图片'} text={kind === 'fav' && !filtered ? '点图片上的 ☆ 保留，它就不会被自动清理' : undefined} />
       ) : (
-        <Justified items={g.images} keyOf={i => i.id} aspect={i => (i.width || 1) / (i.height || 1)}
-          render={(img: Img) => <ImageTile img={img} actions={actions} onOpen={() => setLb(g.images.findIndex(x => x.id === img.id))}
+        <Justified items={images} keyOf={i => i.id} aspect={i => (i.width || 1) / (i.height || 1)}
+          render={(img: Img) => <ImageTile img={img} actions={actions} onOpen={() => setLb(images.findIndex(x => x.id === img.id))}
             selected={sel.includes(img.id)} onSelect={selecting ? () => toggle(img.id) : undefined} onLongPress={() => { setSelecting(true); setSel([img.id]) }} />} />
       )}
-      <div ref={sentinel} className="sentinel">{g.loading && g.images.length > 0 && <Spinner />}</div>
+      <div ref={sentinel} className="sentinel">{g.loading && images.length > 0 && <Spinner />}</div>
 
-      {lb !== null && g.images[lb] && <Lightbox list={g.images} index={lb} onIndex={setLb} onClose={() => setLb(null)} actions={actions}
+      {lb !== null && images[lb] && <Lightbox list={images} index={lb} onIndex={setLb} onClose={() => setLb(null)} actions={actions}
         albums={(facets?.albums || []).map(a => a.name)} onChange={img => { g.update(img); setTick(t => t + 1) }} />}
     </div>
   )

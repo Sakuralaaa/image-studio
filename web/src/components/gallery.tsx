@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type PointerEvent as RPointerEvent, type MouseEvent as RMouseEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, Copy, Download, Star, RotateCcw, Trash2, X, Check, FolderOpen, Clock, ImagePlus, Palette } from 'lucide-react'
-import { api, type Img } from '../api'
+import { ChevronLeft, ChevronRight, Copy, Download, Star, Trash2, X, Check, FolderOpen, Clock, ImagePlus, Palette, Shuffle, PenLine, Columns3 } from 'lucide-react'
+import { api, type Channel, type Img, type Job } from '../api'
+import { recipePatch, patchMessage, type RecipeLike } from './recipe'
 import { useStore } from '../store'
 import { apiTypeLabels, describeParams, fmtBytes, fmtDuration, fmtTime, ratioOf } from '../labels'
 import { TagInput, copyText } from './ui'
@@ -21,8 +22,8 @@ export function recipeText(img: Img) {
   ].filter(Boolean).join('\n')
 }
 
-export function useImageActions(onChange: (img: Img) => void, onRemove: (id: number) => void) {
-  const { toast, setComposer, go, channels, composer, styles, extractStyle } = useStore()
+export function useImageActions(onChange: (img: Img) => void, _onRemove?: (id: number) => void) {
+  const { toast, setComposer, go, channels, composer, styles, extractStyle, replaceComposer, deleteImages, pushJob, reloadMe } = useStore()
   return {
     // 把已生成的图加入输入框的参考图，可多选
     async asRef(imgs: Img[]) {
@@ -42,31 +43,57 @@ export function useImageActions(onChange: (img: Img) => void, onRemove: (id: num
         toast(todo.length > take.length ? `已加入 ${take.length} 张，当前模型最多 ${max} 张参考图` : `已加入 ${take.length} 张参考图`, todo.length > take.length ? 'info' : 'ok')
       } catch (e: any) { toast(e.message, 'err') }
     },
+    // 保留：不会被自动清理（接口字段仍叫 favorite）
     async fav(img: Img) {
       const next = await api<Img>(`/api/images/${img.id}`, { method: 'PATCH', body: { favorite: !img.favorite } })
       onChange(next)
-      toast(next.favorite ? '已收藏，不会被自动清理' : '已取消收藏')
+      toast(next.favorite ? '已保留，不会被自动清理' : '已取消保留，到期后会被自动清理')
     },
     async copy(img: Img) {
       if (await copyText(recipeText(img))) toast('配方已复制')
     },
-    reuse(img: Img) {
-      const r = img.recipe
-      const exists = channels.some(c => c.id === r.channel_id)
-      const styleOk = !r.style_id || styles.some(s => s.id === r.style_id)
-      setComposer({ text: r.prompt, chips: [], vars: {}, ...(exists ? { channelId: r.channel_id, model: r.model } : {}), params: { ...(r.params || {}) }, styleId: styleOk && r.style_id ? r.style_id : null, styleRef: !!r.style_ref })
+    // 拿来改：把提示词、模型、参数、参考图、风格整套填回输入框
+    edit(img: Img) {
+      const { patch, miss } = recipePatch(img.recipe, channels, styles)
+      replaceComposer(patch, patchMessage('配方已填入输入框', miss), miss.length ? 'info' : 'ok')
       go('generate')
-      const miss = [!exists && '原模型已不可用', !styleOk && `风格「${r.style_name}」已删除`].filter(Boolean)
-      toast(miss.length ? `配方已填入，${miss.join('，')}` : '配方已填入', miss.length ? 'info' : 'ok')
+    },
+    // 同配方再抽：直接按原配方再生成一次
+    async again(img: Img) {
+      try {
+        const job = await api<Job>(`/api/jobs/${img.job_id}/retry`, { method: 'POST' })
+        pushJob(job)
+        reloadMe()
+        toast('已按原配方开始生成')
+      } catch (e: any) { toast(e.message, 'err'); reloadMe() }
+    },
+    // 拿去对比：用这张图的配方作为组合 A 打开对比页
+    compare(img: Img) {
+      openCompareWith(img.recipe, channels)
+      go('compare')
     },
     extractStyle(img: Img) { extractStyle({ imageId: img.id, preview: img.thumb }) },
-    async remove(img: Img) {
-      if (img.favorite && !confirm('这张图已收藏，确定删除吗？')) return
-      await api(`/api/images/${img.id}`, { method: 'DELETE' })
-      onRemove(img.id)
-      toast('已删除')
-    },
+    remove(img: Img) { return deleteImages([img]) },
   }
+}
+
+/** 写入对比页的草稿：配方作为组合 A，另一组合取原来的或下一个模型 */
+export function openCompareWith(r: RecipeLike, channels: Channel[]) {
+  let saved: any = null
+  try { saved = JSON.parse(localStorage.getItem('studio.compare') || 'null') } catch {}
+  const a = { key: Date.now(), channelId: r.channel_id, model: r.model, params: { ...(r.params || {}), n: 1 } }
+  const others = ((saved?.combos || []) as any[]).filter(c => !(c.channelId === a.channelId && c.model === a.model))
+  let b = others[0]
+  if (!b) {
+    const all = channels.flatMap(c => c.models.map(m => ({ ch: c, m })))
+    const k = all.findIndex(x => x.ch.id === a.channelId && x.m === a.model)
+    const nx = all.length > 1 ? all[(k + 1) % all.length] : null
+    if (nx) b = { key: Date.now() + 1, channelId: nx.ch.id, model: nx.m, params: { n: 1 } }
+  }
+  localStorage.setItem('studio.compare', JSON.stringify({
+    prompt: r.prompt, refs: (r.ref_items || []).map(x => ({ id: x.id, url: x.url })), group: '', fresh: true,
+    styleId: r.style_id || null, styleRef: !!r.style_ref, combos: b ? [a, b] : [a],
+  }))
 }
 
 // ---------- 等高行图库（两端对齐） ----------
@@ -212,7 +239,7 @@ export function ImageTile({ img, onOpen, actions, selected, onSelect, onLongPres
       {!onSelect && (
         <>
           {!img.favorite && !!img.expires_at && <span className="tile-exp"><Clock size={12} />{leftText(img.expires_at)}</span>}
-          <button className="tile-fav" onClick={() => actions.fav(img)} aria-label={img.favorite ? '取消收藏' : '收藏'} title={img.favorite ? '取消收藏' : '收藏'}>
+          <button className="tile-fav" onClick={() => actions.fav(img)} aria-label={img.favorite ? '取消保留' : '保留'} title={img.favorite ? '已保留 · 点击取消' : '保留（不被自动清理）'}>
             <Star size={16} fill={img.favorite ? 'currentColor' : 'none'} />
           </button>
           <div className="tile-bar">
@@ -220,7 +247,8 @@ export function ImageTile({ img, onOpen, actions, selected, onSelect, onLongPres
             <span className="tile-actions">
               <a className="tile-btn" href={`/api/images/${img.id}/download`} title="下载" aria-label="下载"><Download size={16} /></a>
               <button className="tile-btn" onClick={() => actions.asRef([img])} title="作为参考图" aria-label="作为参考图"><ImagePlus size={16} /></button>
-              <button className="tile-btn" onClick={() => actions.reuse(img)} title="再来一张" aria-label="再来一张"><RotateCcw size={16} /></button>
+              <button className="tile-btn" onClick={() => actions.again(img)} title="同配方再抽" aria-label="同配方再抽"><Shuffle size={16} /></button>
+              <button className="tile-btn" onClick={() => actions.edit(img)} title="拿来改" aria-label="拿来改"><PenLine size={16} /></button>
               <button className="tile-btn" onClick={() => actions.remove(img)} title="删除" aria-label="删除"><Trash2 size={16} /></button>
             </span>
           </div>
@@ -266,7 +294,7 @@ export function Lightbox({ list, index, onIndex, onClose, actions, onChange, alb
         <div className="lb-head">
           <span className="lb-title">配方</span>
           <button className={`btn btn-sm ${img.favorite ? 'btn-primary' : 'btn-secondary'}`} onClick={() => actions.fav(img)}>
-            <Star size={14} fill={img.favorite ? 'currentColor' : 'none'} />{img.favorite ? '已收藏' : '收藏'}
+            <Star size={14} fill={img.favorite ? 'currentColor' : 'none'} />{img.favorite ? '已保留' : '保留'}
           </button>
         </div>
         <div className="lb-scroll">
@@ -293,7 +321,7 @@ export function Lightbox({ list, index, onIndex, onClose, actions, onChange, alb
               <dt>文件</dt><dd>{img.format.toUpperCase()} · {fmtBytes(img.bytes)}</dd>
               <dt>耗时</dt><dd>{fmtDuration(r.duration_ms)}</dd>
               <dt>时间</dt><dd>{fmtTime(img.created_at)}</dd>
-              {!img.favorite && !!img.expires_at && <><dt>保留至</dt><dd className="is-warn">{fmtTime(img.expires_at)}</dd></>}
+              {!img.favorite && !!img.expires_at && <><dt>自动清理</dt><dd className="is-warn">{fmtTime(img.expires_at)}，保留后不清理</dd></>}
             </dl>
           </section>
           {img.favorite && (
@@ -311,12 +339,14 @@ export function Lightbox({ list, index, onIndex, onClose, actions, onChange, alb
           )}
         </div>
         <div className="lb-actions">
-          <button className="btn btn-primary lb-wide" onClick={() => { actions.asRef([img]); onClose() }}><ImagePlus size={16} />作为参考图继续生成</button>
-          <a className="btn btn-secondary" href={`/api/images/${img.id}/download`}><Download size={16} />下载原图</a>
-          <button className="btn btn-secondary" onClick={() => actions.copy(img)}><Copy size={16} />复制配方</button>
-          <button className="btn btn-secondary" onClick={() => { actions.reuse(img); onClose() }}><RotateCcw size={16} />再来一张</button>
+          <button className="btn btn-primary" onClick={() => { actions.again(img); onClose() }}><Shuffle size={16} />同配方再抽</button>
+          <button className="btn btn-secondary" onClick={() => { actions.edit(img); onClose() }}><PenLine size={16} />拿来改</button>
+          <button className="btn btn-secondary" onClick={() => { actions.asRef([img]); onClose() }}><ImagePlus size={16} />作为参考图</button>
+          <button className="btn btn-secondary" onClick={() => { actions.compare(img); onClose() }}><Columns3 size={16} />拿去对比</button>
           <button className="btn btn-secondary" onClick={() => { actions.extractStyle(img); onClose() }}><Palette size={16} />提取风格</button>
-          <button className="btn btn-secondary is-danger lb-wide" onClick={async () => { await actions.remove(img); if (list.length <= 1) onClose() }}><Trash2 size={16} />删除</button>
+          <button className="btn btn-secondary" onClick={() => actions.copy(img)}><Copy size={16} />复制配方</button>
+          <a className="btn btn-secondary" href={`/api/images/${img.id}/download`}><Download size={16} />下载原图</a>
+          <button className="btn btn-secondary is-danger" onClick={() => { if (actions.remove(img) && list.length <= 1) onClose() }}><Trash2 size={16} />删除</button>
         </div>
       </aside>
     </div>, document.body)

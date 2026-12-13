@@ -533,7 +533,7 @@ func cacheName(u string) string {
 }
 
 func scaleEncode(data []byte, maxW int) ([]byte, string, error) {
-	src, _, err := image.Decode(bytes.NewReader(data))
+	src, _, err := decodeBounded(data)
 	if err != nil {
 		return nil, "", err
 	}

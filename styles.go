@@ -60,6 +60,7 @@ func migrateStyles() error {
 	addColumn("jobs", "style_id", "INTEGER NOT NULL DEFAULT 0")
 	addColumn("jobs", "style_name", "TEXT NOT NULL DEFAULT ''")
 	addColumn("jobs", "style_ref", "INTEGER NOT NULL DEFAULT 0")
+	migrateV051()
 	return nil
 }
 
@@ -191,7 +192,7 @@ func (in *styleIn) clean() {
 
 // saveStyleImage 保存源图（最长边 1536）和缩略图（最长边 360 webp），返回文件名
 func saveStyleImage(data []byte) (src, thumb string, err error) {
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, _, err := decodeBounded(data)
 	if err != nil {
 		return "", "", errors.New("图片无法解码")
 	}
@@ -524,10 +525,17 @@ func handleStyleExtract(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, _, err := decodeBounded(data)
+	if errors.Is(err, errTooLarge) {
+		httpErr(w, 400, "图片尺寸过大（超过 5000 万像素），请缩小后再提取")
+		return
+	}
 	if err != nil {
 		httpErr(w, 400, "图片无法解码")
 		return
+	}
+	if refID > 0 {
+		touchRefs([]int64{refID}) // 审阅期间源图不能被清理
 	}
 	measured := extractPalette(img)
 	draft := &StyleDraft{RefID: refID, SourceURL: refURL, Measured: measured, Palette: measured}
